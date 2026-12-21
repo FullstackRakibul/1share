@@ -1,0 +1,35 @@
+# Rust build output
+target/
+**/*.rs.bk
+*.pdb
+
+# Release archives / bundles
+*.zip
+*.tar.gz
+*.dmg
+*.app/
+
+# Local runtime config (normally lives in $HOME, but don't commit a stray copy)
+.kvmshare.json
+
+# Logs
+*.log
+
+# Environment / secrets
+.env
+.env.*
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Claude Code local settings
+.claude/settings.local.json
