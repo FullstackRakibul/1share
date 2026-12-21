@@ -19,7 +19,7 @@ jobs:
   icons:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends librsvg2-bin imagemagick
       - name: Render assets/icon.svg
         run: |
@@ -30,7 +30,7 @@ jobs:
           cp icons/icon-512.png icons/icon.png
           convert icons/icon-16.png icons/icon-24.png icons/icon-32.png icons/icon-48.png \
                   icons/icon-64.png icons/icon-128.png icons/icon-256.png icons/icon.ico
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: icons
           path: icons/
@@ -39,8 +39,8 @@ jobs:
     needs: icons
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: icons
           path: assets
@@ -84,11 +84,11 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw "firewall rule '1share' is still there after uninstall" }
           Write-Host "install / uninstall check passed"
           exit 0
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: 1share-windows-x64
           path: dist/1share-*-windows-x64-setup.exe
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: dist/1share-*-windows-x64-setup.exe
@@ -97,8 +97,8 @@ jobs:
     needs: icons
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: icons
           path: assets
@@ -139,11 +139,11 @@ jobs:
           ln -s /Applications dist/dmg/Applications
           cp LICENSE dist/dmg/LICENSE.txt
           hdiutil create -volname 1share -srcfolder dist/dmg -ov -format UDZO "dist/1share-$VERSION-macos-universal.dmg"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: 1share-macos-universal
           path: dist/1share-*-macos-universal.dmg
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: dist/1share-*-macos-universal.dmg
@@ -153,8 +153,8 @@ jobs:
     # The oldest supported runner, so the binary runs on older glibc too.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: icons
           path: assets
@@ -214,14 +214,14 @@ jobs:
             --output appimage
           ls dist/AppDir/usr/lib | grep -E 'appindicator|dbusmenu|libgtk-3'
           "./dist/1share-${VERSION}-x86_64.AppImage" --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: 1share-linux-x86_64
           path: |
             dist/1share_*_amd64.deb
             dist/1share-*.x86_64.rpm
             dist/1share-*-x86_64.AppImage
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
@@ -235,7 +235,7 @@ jobs:
     runs-on: ubuntu-latest
     container: fedora:latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: 1share-linux-x86_64
           path: dist
