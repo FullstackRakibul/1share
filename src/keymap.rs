@@ -1,5 +1,12 @@
+// 1share — share one keyboard and mouse between computers
+// Copyright (C) 2026 Rakibul Hasan
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Key code tables. `rdev::Key` is the common language on the wire.
 //! Tables are taken from rdev 0.5.3 (MIT) and extended with the keys it lacks.
+
+// Each OS uses only its own tables; tests use all of them.
+#![allow(dead_code)]
 
 use rdev::Key;
 
@@ -65,6 +72,36 @@ pub const WIN: &[(u16, Key)] = &[
     (101, Key::Kp5), (102, Key::Kp6), (103, Key::Kp7), (104, Key::Kp8), (105, Key::Kp9),
 ];
 
+/// Linux evdev key code (KEY_*) <-> Key
+pub const LINUX: &[(u16, Key)] = &[
+    (56, Key::Alt), (100, Key::AltGr), (14, Key::Backspace), (58, Key::CapsLock),
+    (29, Key::ControlLeft), (97, Key::ControlRight), (111, Key::Delete), (108, Key::DownArrow),
+    (107, Key::End), (1, Key::Escape),
+    (59, Key::F1), (60, Key::F2), (61, Key::F3), (62, Key::F4), (63, Key::F5), (64, Key::F6),
+    (65, Key::F7), (66, Key::F8), (67, Key::F9), (68, Key::F10), (87, Key::F11), (88, Key::F12),
+    (102, Key::Home), (105, Key::LeftArrow), (125, Key::MetaLeft), (126, Key::MetaRight),
+    (109, Key::PageDown), (104, Key::PageUp), (28, Key::Return), (106, Key::RightArrow),
+    (42, Key::ShiftLeft), (54, Key::ShiftRight), (57, Key::Space), (15, Key::Tab),
+    (103, Key::UpArrow), (99, Key::PrintScreen), (70, Key::ScrollLock), (119, Key::Pause),
+    (69, Key::NumLock), (41, Key::BackQuote),
+    (2, Key::Num1), (3, Key::Num2), (4, Key::Num3), (5, Key::Num4), (6, Key::Num5),
+    (7, Key::Num6), (8, Key::Num7), (9, Key::Num8), (10, Key::Num9), (11, Key::Num0),
+    (12, Key::Minus), (13, Key::Equal),
+    (16, Key::KeyQ), (17, Key::KeyW), (18, Key::KeyE), (19, Key::KeyR), (20, Key::KeyT),
+    (21, Key::KeyY), (22, Key::KeyU), (23, Key::KeyI), (24, Key::KeyO), (25, Key::KeyP),
+    (26, Key::LeftBracket), (27, Key::RightBracket),
+    (30, Key::KeyA), (31, Key::KeyS), (32, Key::KeyD), (33, Key::KeyF), (34, Key::KeyG),
+    (35, Key::KeyH), (36, Key::KeyJ), (37, Key::KeyK), (38, Key::KeyL), (39, Key::SemiColon),
+    (40, Key::Quote), (43, Key::BackSlash), (86, Key::IntlBackslash),
+    (44, Key::KeyZ), (45, Key::KeyX), (46, Key::KeyC), (47, Key::KeyV), (48, Key::KeyB),
+    (49, Key::KeyN), (50, Key::KeyM), (51, Key::Comma), (52, Key::Dot), (53, Key::Slash),
+    (110, Key::Insert), (96, Key::KpReturn), (74, Key::KpMinus), (78, Key::KpPlus),
+    (55, Key::KpMultiply), (98, Key::KpDivide), (83, Key::KpDelete),
+    (82, Key::Kp0), (79, Key::Kp1), (80, Key::Kp2), (81, Key::Kp3), (75, Key::Kp4),
+    (76, Key::Kp5), (77, Key::Kp6), (71, Key::Kp7), (72, Key::Kp8), (73, Key::Kp9),
+    (464, Key::Function),
+];
+
 fn find_key(table: &[(u16, Key)], code: u16) -> Option<Key> {
     table.iter().find(|(c, _)| *c == code).map(|(_, k)| *k)
 }
@@ -87,14 +124,19 @@ pub fn key_to_mac(key: Key, same_os: bool) -> Option<u16> {
     }
 }
 
-/// Fill the gaps of rdev's Windows table (e.g. right Windows key).
-pub fn normalize_win(key: Key) -> Key {
-    match key {
-        Key::Unknown(c) => u16::try_from(c)
-            .ok()
-            .and_then(|c| find_key(WIN, c))
-            .unwrap_or(key),
-        k => k,
+/// Low-level keyboard hook data -> Key. Generic Shift/Ctrl/Alt codes are split
+/// into left/right with the scan code and the extended flag, and Enter with the
+/// extended flag is the keypad Enter.
+pub fn win_vk_to_key(vk: u32, scan: u32, extended: bool) -> Key {
+    match vk {
+        13 if extended => Key::KpReturn,
+        16 => if scan == 0x36 { Key::ShiftRight } else { Key::ShiftLeft },
+        17 => if extended { Key::ControlRight } else { Key::ControlLeft },
+        18 => if extended { Key::AltGr } else { Key::Alt },
+        // Some keyboards report right Ctrl/Alt as the left code with the extended flag.
+        162 if extended => Key::ControlRight,
+        164 if extended => Key::AltGr,
+        v => u16::try_from(v).ok().and_then(|c| find_key(WIN, c)).unwrap_or(Key::Unknown(v)),
     }
 }
 
@@ -110,6 +152,20 @@ pub fn key_to_win(key: Key, same_os: bool) -> Option<(u16, bool)> {
     // keypad divide, PrintScreen, Windows keys, Apps key.
     let extended = matches!(vk, 165 | 163 | 45 | 46 | 36 | 35 | 33 | 34 | 37..=40 | 144 | 111 | 44 | 91 | 92 | 93);
     Some((vk, extended))
+}
+
+/// Linux key code -> Key (unknown codes stay `Unknown`).
+pub fn linux_to_key(code: u16) -> Key {
+    find_key(LINUX, code).unwrap_or(Key::Unknown(code as u32))
+}
+
+/// Key -> Linux key code. Raw `Unknown` codes only make sense between two Linux computers.
+pub fn key_to_linux(key: Key, same_os: bool) -> Option<u16> {
+    match key {
+        Key::Unknown(c) if same_os => u16::try_from(c).ok(),
+        Key::Unknown(_) => None,
+        k => find_code(LINUX, k),
+    }
 }
 
 /// So Ctrl+C on Windows becomes Cmd+C on the Mac (and back).
@@ -140,6 +196,7 @@ mod tests {
     fn tables_are_one_to_one() {
         no_duplicates(MAC);
         no_duplicates(WIN);
+        no_duplicates(LINUX);
     }
 
     #[test]
@@ -155,10 +212,40 @@ mod tests {
     }
 
     #[test]
+    fn every_key_reaches_linux_and_back() {
+        for (_, k) in WIN.iter().chain(MAC) {
+            assert!(key_to_linux(*k, false).is_some(), "{k:?} has no linux code");
+        }
+        for (_, k) in LINUX {
+            assert!(key_to_mac(*k, false).is_some(), "{k:?} has no mac code");
+            if *k != Key::Function {
+                assert!(key_to_win(*k, false).is_some(), "{k:?} has no windows code");
+            }
+        }
+        assert_eq!(linux_to_key(30), Key::KeyA);
+        assert_eq!(linux_to_key(999), Key::Unknown(999));
+        assert_eq!(key_to_linux(Key::Unknown(999), true), Some(999));
+        assert_eq!(key_to_linux(Key::Unknown(999), false), None);
+    }
+
+    #[test]
+    fn windows_hook_keys() {
+        assert_eq!(win_vk_to_key(13, 0x1c, false), Key::Return);
+        assert_eq!(win_vk_to_key(13, 0x1c, true), Key::KpReturn);
+        assert_eq!(win_vk_to_key(17, 0x1d, true), Key::ControlRight);
+        assert_eq!(win_vk_to_key(17, 0x1d, false), Key::ControlLeft);
+        assert_eq!(win_vk_to_key(18, 0x38, true), Key::AltGr);
+        assert_eq!(win_vk_to_key(163, 0x1d, true), Key::ControlRight);
+        assert_eq!(win_vk_to_key(165, 0x38, true), Key::AltGr);
+        assert_eq!(win_vk_to_key(16, 0x36, false), Key::ShiftRight);
+        assert_eq!(win_vk_to_key(92, 0x5c, true), Key::MetaRight);
+        assert_eq!(win_vk_to_key(255, 0, false), Key::Unknown(255));
+    }
+
+    #[test]
     fn swaps() {
         assert_eq!(swap_ctrl_cmd(Key::ControlLeft), Key::MetaLeft);
         assert_eq!(swap_ctrl_cmd(swap_ctrl_cmd(Key::MetaRight)), Key::MetaRight);
-        assert_eq!(normalize_win(Key::Unknown(92)), Key::MetaRight);
         assert_eq!(key_to_win(Key::Unknown(200), false), None);
         assert_eq!(key_to_win(Key::Unknown(200), true), Some((200, false)));
     }

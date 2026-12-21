@@ -1,8 +1,13 @@
-//! Placeholder for other systems (used for building and testing only).
+// 1share — share one keyboard and mouse between computers
+// Copyright (C) 2026 Rakibul Hasan
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Placeholder for systems without a platform layer (builds and tests only).
 
 use crate::guest::Inject;
 use crate::plat::Rect;
 use rdev::{Button, Key};
+use std::io;
 
 pub const OS: &str = "other";
 
@@ -18,15 +23,29 @@ pub fn park_point() -> (f64, f64) {
 
 pub fn warp(_x: f64, _y: f64) {}
 
-pub fn capture() -> std::io::Result<()> {
-    Err(std::io::Error::other("1share supports Windows and macOS only"))
+pub fn check_access(_host: bool) -> Option<String> {
+    None
+}
+
+pub fn host_blocker() -> Option<String> {
+    Some("1share supports Windows, macOS and Linux only".into())
+}
+
+pub struct Capture;
+
+impl Capture {
+    pub fn stop(self) {}
+}
+
+pub fn start_capture() -> io::Result<Capture> {
+    Err(io::Error::other("1share supports Windows, macOS and Linux only"))
 }
 
 pub struct Injector;
 
 impl Injector {
-    pub fn new() -> Self {
-        Injector
+    pub fn new() -> io::Result<Self> {
+        Ok(Injector)
     }
 }
 

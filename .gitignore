@@ -3,11 +3,22 @@ target/
 **/*.rs.bk
 *.pdb
 
-# Release archives / bundles
+# Release archives / bundles / installers
+dist/
 *.zip
 *.tar.gz
 *.dmg
 *.app/
+*.deb
+*.rpm
+*.AppImage
+
+# Icons that CI renders from assets/icon.svg
+assets/icon.ico
+assets/icon.png
+assets/icon-*.png
+*.icns
+*.iconset/
 
 # Local runtime config (normally lives in $HOME, but don't commit a stray copy)
 .1share.json

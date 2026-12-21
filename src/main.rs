@@ -1,86 +1,89 @@
-//! 1share - one keyboard and mouse for a Windows PC and a Mac.
-//!
-//!   1share                 first run asks 3 questions, then remembers them
-//!   1share setup           ask the questions again
-//!   1share host  [--side right|left] [--port N] [--password P]
-//!   1share guest --host IP [--port N] [--password P] [--speed 1.0] [--swap|--no-swap]
+// 1share — share one keyboard and mouse between computers
+// Copyright (C) 2026 Rakibul Hasan
+// SPDX-License-Identifier: GPL-3.0-or-later
 
+//! 1share - one keyboard and mouse for Windows, macOS and Linux computers.
+//!
+//!   1share                 the app (window + tray icon)
+//!   1share --tray          the app, starting hidden in the tray
+//!   1share setup           ask the setup questions on the terminal, then run
+//!   1share host  [--side right|left] [--port N] [--password P] [--clipboard MODE]
+//!   1share guest [--host ADDRESS|auto] [--port N] [--password P] [--speed 1.0]
+//!                [--swap|--no-swap] [--clipboard MODE] [--screen WxH]
+
+// A GUI program on Windows: no console window. CLI commands attach to the
+// console they were started from.
+#![cfg_attr(all(windows, feature = "gui", not(test)), windows_subsystem = "windows")]
 #![cfg_attr(feature = "xcheck", allow(dead_code, unused_imports))]
 
+mod status;
+
+mod clip;
+mod runner;
+mod discover;
 mod guest;
 mod host;
 mod keymap;
 mod plat;
 mod proto;
+mod scroll;
+mod settings;
 
+#[cfg(feature = "gui")]
+mod gui;
+
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(any(target_os = "macos", feature = "xcheck"))]
 mod mac;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod other;
 #[cfg(any(windows, feature = "xcheck"))]
 mod win;
 
+use clip::ClipMode;
+use discover::Found;
 use proto::Side;
-use serde::{Deserialize, Serialize};
+use settings::{Config, DEFAULT_PORT};
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
 
-const DEFAULT_PORT: u16 = 24800;
+/// The program's name as users see it (the Cargo package is "oneshare").
+pub const APP_NAME: &str = "1share";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-struct Config {
-    mode: String, // "host" or "guest"
-    password: String,
-    #[serde(default = "default_port")]
-    port: u16,
-    /// host only: where the guest screen is
-    #[serde(default = "default_side")]
-    side: Side,
-    /// guest only: the host's address
-    #[serde(default)]
-    host: String,
-    #[serde(default = "default_speed")]
-    speed: f64,
-    /// guest only: swap Ctrl and Cmd (default: automatic)
-    #[serde(default)]
-    swap: Option<bool>,
-}
+#[cfg(windows)]
+mod console {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::System::Console::{AllocConsole, AttachConsole, FreeConsole, ATTACH_PARENT_PROCESS};
 
-fn default_port() -> u16 {
-    DEFAULT_PORT
-}
-fn default_side() -> Side {
-    Side::Right
-}
-fn default_speed() -> f64 {
-    1.0
-}
+    static OWN: AtomicBool = AtomicBool::new(false);
 
-fn config_path() -> PathBuf {
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".1share.json")
-}
+    /// Show CLI output in the terminal 1share was started from.
+    pub fn attach() {
+        unsafe {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
 
-fn load_config() -> Option<Config> {
-    let text = std::fs::read_to_string(config_path()).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-fn save_config(c: &Config) {
-    let path = config_path();
-    match serde_json::to_string_pretty(c) {
-        Ok(text) => match std::fs::write(&path, text) {
-            Ok(()) => println!("Saved settings to {} (delete it to start over).", path.display()),
-            Err(e) => eprintln!("Could not save settings to {}: {e}", path.display()),
-        },
-        Err(e) => eprintln!("Could not save settings: {e}"),
+    /// Questions need a console of our own: the parent terminal keeps reading its own input.
+    pub fn for_input() {
+        if cfg!(feature = "gui") && !OWN.swap(true, Ordering::SeqCst) {
+            unsafe {
+                FreeConsole();
+                AllocConsole();
+            }
+        }
     }
 }
 
+#[cfg(not(windows))]
+mod console {
+    pub fn attach() {}
+    pub fn for_input() {}
+}
+
 fn ask(question: &str, default: &str) -> io::Result<String> {
+    console::for_input();
     if default.is_empty() {
         print!("{question}: ");
     } else {
@@ -106,8 +109,9 @@ fn ask_password() -> io::Result<String> {
 }
 
 fn setup() -> io::Result<Config> {
+    console::for_input();
     println!();
-    println!("=== 1share setup ===");
+    println!("=== {APP_NAME} setup ===");
     println!("The HOST is the computer whose keyboard and mouse you use.");
     println!("The GUEST is the other computer.");
     let mode = loop {
@@ -117,15 +121,7 @@ fn setup() -> io::Result<Config> {
             _ => println!("  Type h or g."),
         }
     };
-    let mut c = Config {
-        mode: mode.into(),
-        password: String::new(),
-        port: DEFAULT_PORT,
-        side: Side::Right,
-        host: String::new(),
-        speed: 1.0,
-        swap: None,
-    };
+    let mut c = Config { mode: mode.into(), ..Config::default() };
     if mode == "host" {
         c.side = loop {
             match ask("Is the guest screen to the RIGHT or LEFT of this one? (r/l)", "r")?.to_lowercase().as_str() {
@@ -134,17 +130,13 @@ fn setup() -> io::Result<Config> {
                 _ => println!("  Type r or l."),
             }
         };
-        println!("  This computer's address is {} - you will type it on the guest.", host::local_ip_hint());
+        println!("  This computer's address is {}.", host::local_ip_hint());
     } else {
-        c.host = loop {
-            let h = ask("Address of the host computer (shown when you start the host, e.g. 192.168.1.20)", "")?;
-            if !h.is_empty() {
-                break h;
-            }
-        };
+        c.host = ask("Address of the host computer (leave empty to find it automatically)", "")?;
     }
     c.password = ask_password()?;
-    save_config(&c);
+    settings::save(&c);
+    println!("Saved settings to {}.", settings::config_path().display());
     Ok(c)
 }
 
@@ -154,37 +146,36 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 
 fn usage() -> ! {
     println!(
-        "1share {}\n\n\
+        "{APP_NAME} {VERSION}\n\n\
          Usage:\n  \
-         1share                 start with saved settings (asks on first run)\n  \
-         1share setup           change the saved settings\n  \
-         1share host  [--side right|left] [--port {DEFAULT_PORT}] [--password P]\n  \
-         1share guest --host IP [--port {DEFAULT_PORT}] [--password P] [--speed 1.0] [--swap|--no-swap]",
-        env!("CARGO_PKG_VERSION")
+         {APP_NAME}                 open the app (window and tray icon)\n  \
+         {APP_NAME} --tray          open the app hidden in the tray\n  \
+         {APP_NAME} setup           answer the setup questions here, then run\n  \
+         {APP_NAME} host  [--side right|left] [--port {DEFAULT_PORT}] [--password P] [--clipboard MODE]\n  \
+         {APP_NAME} guest [--host ADDRESS|auto] [--port {DEFAULT_PORT}] [--password P] [--speed 1.0]\n  \
+         {:w$}       [--swap|--no-swap] [--clipboard MODE] [--screen WIDTHxHEIGHT]\n\n\
+         MODE is off, text or text+images (default). Without --host the guest finds the host itself.\n\
+         Settings: {}",
+        "",
+        settings::config_path().display(),
+        w = APP_NAME.len()
     );
     std::process::exit(0);
 }
 
 fn config_from_args(args: &[String]) -> io::Result<Config> {
     let mode = args[0].clone();
-    let saved = load_config().filter(|c| c.mode == mode);
-    let port = match flag(args, "--port") {
-        Some(p) => p.parse().map_err(|_| io::Error::other("--port must be a number"))?,
-        None => saved.as_ref().map_or(DEFAULT_PORT, |c| c.port),
-    };
-    let password = match flag(args, "--password").or_else(|| saved.as_ref().map(|c| c.password.clone())) {
-        Some(p) => p,
-        None => ask_password()?,
-    };
-    let mut c = Config {
-        mode: mode.clone(),
-        password,
-        port,
-        side: saved.as_ref().map_or(Side::Right, |c| c.side),
-        host: saved.as_ref().map(|c| c.host.clone()).unwrap_or_default(),
-        speed: saved.as_ref().map_or(1.0, |c| c.speed),
-        swap: saved.as_ref().and_then(|c| c.swap),
-    };
+    let saved = settings::load().filter(|c| c.mode == mode);
+    let mut c = saved.clone().unwrap_or_else(|| Config { mode: mode.clone(), ..Config::default() });
+    if let Some(p) = flag(args, "--port") {
+        c.port = p.parse().map_err(|_| io::Error::other("--port must be a number"))?;
+    }
+    if let Some(p) = flag(args, "--password") {
+        c.password = p;
+    }
+    if c.password.is_empty() {
+        c.password = ask_password()?;
+    }
     if let Some(s) = flag(args, "--side") {
         c.side = match s.to_lowercase().as_str() {
             "right" | "r" => Side::Right,
@@ -198,50 +189,91 @@ fn config_from_args(args: &[String]) -> io::Result<Config> {
     if let Some(s) = flag(args, "--speed") {
         c.speed = s.parse().map_err(|_| io::Error::other("--speed must be a number like 1.5"))?;
     }
+    if let Some(m) = flag(args, "--clipboard") {
+        c.clipboard = ClipMode::parse(&m).ok_or_else(|| io::Error::other("--clipboard must be off, text or text+images"))?;
+    }
+    if let Some(s) = flag(args, "--screen") {
+        settings::parse_screen(&s).ok_or_else(|| io::Error::other("--screen must look like 1920x1080"))?;
+        c.screen = s;
+    }
     if args.iter().any(|a| a == "--swap") {
         c.swap = Some(true);
     }
     if args.iter().any(|a| a == "--no-swap") {
         c.swap = Some(false);
     }
-    if mode == "guest" && c.host.is_empty() {
-        c.host = ask("Address of the host computer", "")?;
-    }
     Ok(c)
 }
 
-fn start(c: Config) -> io::Result<()> {
+/// CLI: several hosts were found, ask which one.
+fn choose_on_terminal(hosts: &[Found]) -> Option<usize> {
+    println!("Several 1share hosts are on the network:");
+    for (i, h) in hosts.iter().enumerate() {
+        println!("  {}. {} ({}, {})", i + 1, h.name, h.address(), h.os);
+    }
+    let n = ask("Which one? Type its number", "1").ok()?;
+    n.trim().parse::<usize>().ok().filter(|n| *n >= 1 && *n <= hosts.len()).map(|n| n - 1)
+}
+
+/// Run headless with these settings (CLI).
+fn run_cli(c: Config) -> io::Result<()> {
+    if c.password.chars().count() < 8 {
+        return Err(io::Error::other("the password must have at least 8 characters"));
+    }
+    clip::set_mode(c.clipboard);
+    if let Some(help) = plat::check_access(c.mode != "guest") {
+        eprintln!("{help}");
+    }
     match c.mode.as_str() {
         "host" => host::run(host::HostConfig { port: c.port, side: c.side, password: c.password }),
-        "guest" => guest::run(guest::GuestConfig {
-            host: c.host,
-            port: c.port,
-            password: c.password,
-            speed: if c.speed > 0.0 { c.speed } else { 1.0 },
-            swap: c.swap,
-        }),
-        other => Err(io::Error::other(format!("unknown mode '{other}' in settings - run `1share setup`"))),
+        "guest" => {
+            plat::set_screen(settings::parse_screen(&c.screen));
+            if c.host_is_auto() {
+                println!("{APP_NAME} guest: looking for the host on the network...");
+            }
+            guest::run(guest::GuestConfig {
+                host: c.host,
+                port: c.port,
+                password: c.password,
+                speed: c.speed,
+                swap: c.swap,
+                chooser: Some(Box::new(choose_on_terminal)),
+            })
+        }
+        other => Err(io::Error::other(format!("unknown mode '{other}' in settings - run `{APP_NAME} setup`"))),
     }
 }
 
 fn main() {
     plat::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let interactive = args.is_empty();
+    let first = args.first().map(String::as_str);
 
-    let result = match args.first().map(String::as_str) {
-        None => match load_config() {
-            Some(c) => {
-                println!("Using saved settings ({} mode). Run `1share setup` to change them.", c.mode);
-                start(c)
+    #[cfg(feature = "gui")]
+    if matches!(first, None | Some("--tray")) {
+        if let Err(e) = gui::run(first == Some("--tray")) {
+            console::attach();
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    console::attach();
+    let interactive = args.is_empty();
+    let result = match first {
+        None | Some("--tray") => match settings::load() {
+            Some(c) if !c.password.is_empty() => {
+                println!("Using saved settings ({} mode). Run `{APP_NAME} setup` to change them.", c.mode);
+                run_cli(c)
             }
-            None => setup().and_then(start),
+            _ => setup().and_then(run_cli),
         },
-        Some("setup") => setup().and_then(start),
-        Some("host") | Some("guest") => config_from_args(&args).and_then(start),
+        Some("setup") => setup().and_then(run_cli),
+        Some("host") | Some("guest") => config_from_args(&args).and_then(run_cli),
         Some("-h") | Some("--help") | Some("help") => usage(),
         Some("-V") | Some("--version") => {
-            println!("1share {}", env!("CARGO_PKG_VERSION"));
+            println!("{APP_NAME} {VERSION}");
             return;
         }
         Some(other) => {

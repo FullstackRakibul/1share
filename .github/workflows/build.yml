@@ -1,64 +1,249 @@
 name: build
 
-# Push a tag like v0.1.0 to publish a release with both downloads.
+# Push a tag like v0.2.0 to publish a release with every installer.
 # Or run it by hand from the Actions tab and download the artifacts.
 on:
   push:
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
+  # Render the app icon once (PNGs 16-1024 and icon.ico) for the three builds.
+  icons:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends librsvg2-bin imagemagick
+      - name: Render assets/icon.svg
+        run: |
+          mkdir icons
+          for s in 16 24 32 48 64 128 256 512 1024; do
+            rsvg-convert -w $s -h $s assets/icon.svg -o icons/icon-$s.png
+          done
+          cp icons/icon-512.png icons/icon.png
+          convert icons/icon-16.png icons/icon-24.png icons/icon-32.png icons/icon-48.png \
+                  icons/icon-64.png icons/icon-128.png icons/icon-256.png icons/icon.ico
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icons
+          path: icons/
+
   windows:
+    needs: icons
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: icons
+          path: assets
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --release
+      - uses: Swatinem/rust-cache@v2
+      - name: Version from Cargo.toml
+        shell: bash
+        run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 | tr -d '\r')" >> "$GITHUB_ENV"
+      - run: cargo test
       - run: cargo build --release
-      - name: Package
+      - name: Installer (Inno Setup)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory 1share-windows | Out-Null
-          Copy-Item target/release/1share.exe, README.md 1share-windows/
-          Compress-Archive -Path 1share-windows -DestinationPath 1share-windows-x64.zip
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\iscc.exe" "/DAppVersion=$env:VERSION" installer\windows.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check the installer (install, files, shortcut, firewall, uninstall)
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist\1share-*-windows-x64-setup.exe).FullName
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/ALLUSERS','/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log; throw "setup exited with $($p.ExitCode)" }
+          $app = "$env:ProgramFiles\1share"
+          foreach ($f in '1share.exe', 'LICENSE.txt', 'README.md', 'unins000.exe') {
+            if (-not (Test-Path "$app\$f")) { throw "missing after install: $app\$f" }
+          }
+          $lnk = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\1share.lnk"
+          if (-not (Test-Path $lnk)) { throw "missing Start menu shortcut: $lnk" }
+          $rule = netsh advfirewall firewall show rule name=1share verbose
+          if ($LASTEXITCODE -ne 0) { throw "firewall rule '1share' not found" }
+          $rule
+          if (-not ($rule -match [regex]::Escape("$app\1share.exe"))) { throw "firewall rule doesn't point at $app\1share.exe" }
+
+          $p = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstaller exited with $($p.ExitCode)" }
+          # The uninstaller restarts itself from %TEMP%: wait until it has removed itself.
+          for ($i = 0; $i -lt 120 -and (Test-Path "$app\unins000.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$app\1share.exe") { throw "uninstall left $app\1share.exe" }
+          if (Test-Path $lnk) { throw "uninstall left the Start menu shortcut" }
+          netsh advfirewall firewall show rule name=1share | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw "firewall rule '1share' is still there after uninstall" }
+          Write-Host "install / uninstall check passed"
+          exit 0
       - uses: actions/upload-artifact@v4
         with:
           name: 1share-windows-x64
-          path: 1share-windows-x64.zip
+          path: dist/1share-*-windows-x64-setup.exe
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: 1share-windows-x64.zip
+          files: dist/1share-*-windows-x64-setup.exe
 
   macos:
+    needs: icons
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: icons
+          path: assets
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - run: cargo test --release
+      - uses: Swatinem/rust-cache@v2
+      - name: Version from Cargo.toml
+        run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 | tr -d '\r')" >> "$GITHUB_ENV"
+      - run: cargo test
       - run: |
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
-      - name: Package (one binary for Apple Silicon and Intel)
+      - name: 1share.app (one binary for Apple Silicon and Intel)
         run: |
-          mkdir 1share-macos
-          lipo -create -output 1share-macos/1share \
+          APP=dist/1share.app
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          lipo -create -output "$APP/Contents/MacOS/1share" \
             target/aarch64-apple-darwin/release/1share \
             target/x86_64-apple-darwin/release/1share
-          codesign --force --sign - 1share-macos/1share
-          cp install-mac.sh README.md 1share-macos/
-          chmod +x 1share-macos/1share 1share-macos/install-mac.sh
-          zip -r 1share-macos-universal.zip 1share-macos
+          sed "s/@VERSION@/$VERSION/g" installer/macos/Info.plist > "$APP/Contents/Info.plist"
+          plutil -lint "$APP/Contents/Info.plist"
+          ICONSET=dist/icon.iconset
+          mkdir -p "$ICONSET"
+          for s in 16 32 128 256 512; do
+            cp "assets/icon-$s.png" "$ICONSET/icon_${s}x${s}.png"
+            cp "assets/icon-$((s * 2)).png" "$ICONSET/icon_${s}x${s}@2x.png"
+          done
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/icon.icns"
+          cp LICENSE "$APP/Contents/Resources/LICENSE"
+          # Ad-hoc signature: no Apple account needed (see README: right-click > Open).
+          codesign --force --deep -s - "$APP"
+          codesign --verify --verbose "$APP"
+      - name: DMG
+        run: |
+          mkdir -p dist/dmg
+          cp -R dist/1share.app dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          cp LICENSE dist/dmg/LICENSE.txt
+          hdiutil create -volname 1share -srcfolder dist/dmg -ov -format UDZO "dist/1share-$VERSION-macos-universal.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: 1share-macos-universal
-          path: 1share-macos-universal.zip
+          path: dist/1share-*-macos-universal.dmg
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: 1share-macos-universal.zip
+          files: dist/1share-*-macos-universal.dmg
+
+  linux:
+    needs: icons
+    # The oldest supported runner, so the binary runs on older glibc too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: icons
+          path: assets
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          # The first line is what the GUI and tray need; libxtst/libxi (rdev's
+          # x11 types) and libdbus (keyring's Secret Service) are needed to link.
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libx11-dev libxcb1-dev libudev-dev \
+            libxtst-dev libxi-dev libdbus-1-dev pkg-config \
+            patchelf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Version from Cargo.toml
+        run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 | tr -d '\r')" >> "$GITHUB_ENV"
+      - run: cargo test
+      - run: cargo build --release
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+      - name: .deb
+        run: |
+          mkdir -p dist
+          cargo deb --no-build --output "dist/1share_${VERSION}_amd64.deb"
+      - name: .rpm
+        run: cargo generate-rpm --output "dist/1share-${VERSION}.x86_64.rpm"
+      - name: Check the .deb (dependencies resolve, the program runs)
+        run: |
+          sudo apt-get install -y "./dist/1share_${VERSION}_amd64.deb"
+          dpkg -L 1share
+          1share --version
+          test -f /usr/share/doc/1share/copyright
+          sudo apt-get remove -y 1share
+      - name: .AppImage
+        run: |
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          wget -q https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh
+          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-gtk.sh
+          # linuxdeploy wants the icon file named after the .desktop Icon= entry.
+          cp assets/icon-256.png dist/1share.png
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          export DEPLOY_GTK_VERSION=3
+          export OUTPUT="dist/1share-${VERSION}-x86_64.AppImage"
+          # tray-icon loads libayatana-appindicator3 with dlopen, so linuxdeploy can't
+          # see it: bundle it and its dbusmenu libraries by hand (their own
+          # dependencies follow automatically).
+          LIB=/usr/lib/x86_64-linux-gnu
+          ./linuxdeploy-x86_64.AppImage --appdir dist/AppDir \
+            --plugin gtk \
+            --executable target/release/1share \
+            --desktop-file assets/1share.desktop \
+            --icon-file dist/1share.png \
+            --library "$LIB/libayatana-appindicator3.so.1" \
+            --library "$LIB/libdbusmenu-gtk3.so.4" \
+            --library "$LIB/libdbusmenu-glib.so.4" \
+            --output appimage
+          ls dist/AppDir/usr/lib | grep -E 'appindicator|dbusmenu|libgtk-3'
+          "./dist/1share-${VERSION}-x86_64.AppImage" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 1share-linux-x86_64
+          path: |
+            dist/1share_*_amd64.deb
+            dist/1share-*.x86_64.rpm
+            dist/1share-*-x86_64.AppImage
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: |
+            dist/1share_*_amd64.deb
+            dist/1share-*.x86_64.rpm
+            dist/1share-*-x86_64.AppImage
+
+  # The .rpm's Requires names are Fedora's: install it on Fedora to prove they resolve.
+  rpm-check:
+    needs: linux
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: 1share-linux-x86_64
+          path: dist
+      - name: Install the .rpm
+        run: |
+          dnf install -y dist/1share-*.x86_64.rpm
+          rpm -qi 1share
+          rpm -qR 1share
+          1share --version
+          test -f /usr/lib/udev/rules.d/70-1share.rules
+          test -f /usr/share/licenses/1share/LICENSE

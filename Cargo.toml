@@ -1,9 +1,10 @@
 [package]
 name = "oneshare"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "1share - share one keyboard and mouse between computers over the LAN"
-license = "MIT"
+license = "GPL-3.0-or-later"
+readme = "README.md"
 
 # Cargo package names cannot start with a digit, so the package is "oneshare"
 # and the program it builds is "1share".
@@ -12,38 +13,122 @@ name = "1share"
 path = "src/main.rs"
 
 [features]
+default = ["gui"]
+# The app window and tray icon. Without it 1share is CLI-only.
+gui = ["dep:eframe", "dep:tray-icon", "dep:auto-launch", "dep:gtk", "dep:winit"]
 # Developer-only: type-check the Windows/macOS code on another OS (never links).
 xcheck = ["dep:windows-sys", "dep:core-graphics", "dep:core-foundation"]
 
 [dependencies]
-rdev = { version = "0.5.3", features = ["serialize"] }
+# rdev is only used for its Key / Button types (the key names on the wire).
+rdev = { version = "0.5.3", default-features = false, features = ["serialize"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-chacha20poly1305 = "0.10"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+snow = { version = "0.10", default-features = false, features = ["default-resolver", "use-chacha20poly1305", "use-blake2", "use-curve25519", "use-getrandom"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+hkdf = "0.12"
 sha2 = "0.10"
-getrandom = "0.2"
+chacha20poly1305 = "0.10"
+mdns-sd = { version = "0.23", default-features = false }
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+png = "0.18"
+keyring = { version = "3", default-features = false }
 windows-sys = { version = "0.52", optional = true, features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Console",
 ] }
 core-graphics = { version = "0.23", optional = true, default-features = false, features = ["highsierra"] }
 core-foundation = { version = "0.9", optional = true, default-features = false }
+eframe = { version = "0.38", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+tray-icon = { version = "0.28", optional = true }
+auto-launch = { version = "0.6", optional = true }
 
-# Windows host captures input through rdev's low-level hooks.
 [target.'cfg(windows)'.dependencies]
-rdev = { version = "0.5.3", features = ["serialize", "unstable_grab"] }
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Console",
 ] }
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = { version = "0.23", features = ["highsierra"] }
 core-foundation = "0.9"
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
+# Only to make the app menu-bar-only (the same winit that eframe uses).
+winit = { version = "0.30", optional = true, default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = "0.13"
+x11rb = { version = "0.13", features = ["randr"] }
+libc = "0.2"
+gtk = { version = "0.19", optional = true }
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+# ---- Linux packages (CI renders assets/icon-256.png from assets/icon.svg first)
+
+# cargo deb --no-build --output dist/1share_VERSION_amd64.deb
+[package.metadata.deb]
+name = "1share"
+maintainer = "Rakibul Hasan <rakibul.979.hasan@gmail.com>"
+copyright = "2026 Rakibul Hasan"
+# Goes into /usr/share/doc/1share/copyright with the license field.
+license-file = ["LICENSE", "0"]
+section = "utils"
+priority = "optional"
+revision = ""
+extended-description = """\
+Use one keyboard and mouse for several computers on the same network: \
+move the pointer off the edge of the screen and it continues on the \
+other computer. Encrypted, with clipboard sharing."""
+# tray-icon loads libayatana-appindicator at run time, so $auto can't see it.
+depends = "$auto, libgtk-3-0, libayatana-appindicator3-1, libxdo3"
+maintainer-scripts = "installer/linux/"
+assets = [
+    ["target/release/1share", "usr/bin/", "755"],
+    ["assets/1share.desktop", "usr/share/applications/", "644"],
+    ["assets/icon-256.png", "usr/share/icons/hicolor/256x256/apps/1share.png", "644"],
+    ["assets/70-1share.rules", "lib/udev/rules.d/", "644"],
+]
+
+# cargo generate-rpm -o dist/1share-VERSION.x86_64.rpm
+[package.metadata.generate-rpm]
+name = "1share"
+summary = "One keyboard and mouse for all your computers"
+# License: comes from package.license (GPL-3.0-or-later).
+# cargo-generate-rpm has no Packager field; Vendor is the closest it offers.
+vendor = "Rakibul Hasan <rakibul.979.hasan@gmail.com>"
+assets = [
+    { source = "target/release/1share", dest = "/usr/bin/1share", mode = "755" },
+    { source = "assets/1share.desktop", dest = "/usr/share/applications/1share.desktop", mode = "644" },
+    { source = "assets/icon-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/1share.png", mode = "644" },
+    { source = "assets/70-1share.rules", dest = "/usr/lib/udev/rules.d/70-1share.rules", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/1share/LICENSE", mode = "644", doc = true },
+]
+post_install_script = """
+udevadm control --reload >/dev/null 2>&1 || :
+udevadm trigger >/dev/null 2>&1 || :
+echo "1share: run 'sudo usermod -aG input \\$USER', then log out and in, to share the keyboard and mouse."
+"""
+
+[package.metadata.generate-rpm.requires]
+gtk3 = "*"
+libayatana-appindicator-gtk3 = "*"
+libxdo = "*"
 
 [profile.release]
 opt-level = "z"
@@ -51,3 +136,10 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Argon2 (64 MiB, 3 passes) is far too slow unoptimized; keep debug tests fast.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

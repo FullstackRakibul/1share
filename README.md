@@ -6,99 +6,251 @@ Move the mouse off the edge of one screen and it appears on the next computer, a
 typing follows the mouse. 1share connects the computers over your local network, so
 there are no cables, no KVM switch and no account.
 
-- One small program (~1 MB), the same on every computer. No installer service, no sign-up.
+- A small app with a tray (menu bar) icon. Settings fit in one window.
+- The computers find each other on the network: no IP addresses to type.
+- Copy on one computer, paste on the other: text and pictures.
 - Everything sent over the network is encrypted with your shared password.
 - Ctrl and Cmd are swapped automatically between PC and Mac, so **Ctrl+C on the PC = Cmd+C on the Mac**.
 
 **Host** = the computer whose keyboard and mouse you use.
 **Guest** = a computer you control from the host.
 
+1share was formerly kvmshare: your saved settings are picked up automatically.
+
 ## Supported systems
 
-| System  | Host | Guest | Status |
-|---------|:----:|:-----:|--------|
-| Windows 10 / 11 (x64) | ✅ | ✅ | Supported |
-| macOS (Apple Silicon and Intel) | ✅ | ✅ | Supported |
-| Linux | — | — | **Planned, not available yet.** The program builds on Linux, but it can't capture or send input there yet. |
+| System | Host | Guest |
+|--------|:----:|:-----:|
+| Windows 10 / 11 (x64) | ✅ | ✅ |
+| macOS 11 or newer (Apple Silicon and Intel) | ✅ | ✅ |
+| Linux (x86_64), X11 session | ✅ | ✅ |
+| Linux (x86_64), Wayland session | ❌ ([why](#linux-on-wayland)) | ✅ |
 
-## 1. Get the program
+All computers must run 1share 0.2 or newer. An older version is refused with
+"the other computer runs an older 1share, update both".
 
-Download it from the Releases page, or build it yourself (see below):
+## Install
 
-- Windows: `1share-windows-x64.zip`
-- Mac (Apple Silicon and Intel): `1share-macos-universal.zip`
+Download the file for your system from the **Releases** page.
 
-## 2. Windows
+### Windows: `1share-VERSION-windows-x64-setup.exe`
 
-1. Unzip and double-click `1share.exe`.
-   - If SmartScreen says "Windows protected your PC", click **More info → Run anyway** (the app is not code-signed).
-   - If this PC is the host, Windows Firewall asks for access. Allow **Private networks**.
-2. Answer the 3 questions: host or guest, screen side or host address, and password.
-   1share saves your answers, so next time a double-click is enough.
+1. Run the setup. It isn't code-signed, so SmartScreen may say "Windows protected your PC":
+   click **More info → Run anyway**.
+2. Choose **Install for all users** (Program Files, needs admin) or **for me only**
+   (no admin needed).
+3. Tick **Start 1share with Windows** if you want it to start at login. You can change
+   this later in the app.
 
-## 3. Mac
+The all-users install adds a Windows Firewall rule so other computers on a **private**
+network can reach 1share. With a per-user install, Windows asks the first time 1share
+is a host: allow **Private networks**.
 
-1. Unzip, open Terminal and run: `bash ~/Downloads/1share-macos/install-mac.sh`
-2. Open **System Settings → Privacy & Security**:
-   - **Accessibility**: turn on **Terminal** (needed on host and guest).
-   - **Input Monitoring**: turn on **Terminal** (needed only if the Mac is the host).
-3. Quit Terminal completely (Cmd+Q), open it again, run `1share` and answer the questions.
+### macOS: `1share-VERSION-macos-universal.dmg`
 
-## 4. Use it
+1. Open the DMG and drag **1share** to **Applications**.
+2. The app isn't notarized by Apple. The first time, **right-click 1share → Open → Open**.
+   On macOS 15 or newer, if there is no Open button: try to open it once, then go to
+   **System Settings → Privacy & Security** and click **Open Anyway**.
+3. 1share lives in the menu bar (no Dock icon). On first start it opens the settings
+   for the permissions below.
 
-Start the host first. It prints its address (for example `192.168.1.20`). Then start the
-guest and give it that address. If the host restarts, the guest reconnects by itself.
+**Permissions** (System Settings → Privacy & Security):
 
-Move the mouse past the edge you chose (right or left) to control the guest.
-Move it back the other way to return to the host.
+- **Accessibility**: turn on **1share** (host and guest).
+- **Input Monitoring**: turn on **1share** (only if this Mac is the host).
 
-**Emergency key:** if anything gets stuck, press **Scroll Lock** on the host keyboard
-(F14 on an Apple keyboard). Control returns to the host at once. If the network drops,
-control also returns to the host within 10 seconds.
+Quit 1share from its menu bar icon and open it again after changing them.
+
+**After every update**, macOS keeps the old permission but it no longer matches the new
+app (the app is signed ad hoc, and the permission is tied to the signature). In both lists
+select 1share, remove it with **−**, then add `/Applications/1share.app` again with **+**.
+
+### Linux: `.deb`, `.rpm` or `.AppImage`
+
+- Debian / Ubuntu: `sudo apt install ./1share_VERSION_amd64.deb`
+- Fedora / openSUSE: `sudo dnf install ./1share-VERSION.x86_64.rpm`
+- Anything else: `chmod +x 1share-VERSION-x86_64.AppImage`, then run it.
+
+**Permissions:** 1share reads the keyboard and mouse from `/dev/input` (host) and creates a
+virtual keyboard and mouse through `/dev/uinput` (guest). Both need your user in the
+`input` group, once:
+
+```
+sudo usermod -aG input $USER
+```
+
+Then log out and log in again.
+
+The .deb and .rpm also install a udev rule (`/lib/udev/rules.d/70-1share.rules`) that gives
+the `input` group access to `/dev/uinput`. An AppImage can't install it; if the guest
+can't create its virtual devices, 1share shows the one command that adds the rule.
+
+**Tray icon:** it needs AppIndicator support. Ubuntu has it. On stock GNOME (Fedora,
+Debian) install the "AppIndicator and KStatusNotifierItem Support" extension, or the
+window is your only way to control 1share (closing it minimizes it).
+
+#### Linux on Wayland
+
+- **Guest: works.** Input goes through uinput, which works under Wayland. 1share reads the
+  screen size from XWayland. Without XWayland, set it yourself:
+  `1share guest --screen 2560x1440` (or `"screen": "2560x1440"` in the settings file).
+- **Host: not possible.** On Wayland, apps can't read or move the mouse pointer, and
+  1share needs both to know when the pointer reaches the edge of the screen. Log in with
+  an X11 (Xorg) session to use a Linux computer as the host ("Ubuntu on Xorg" on the login
+  screen), or make that computer the guest.
+
+## Use it
+
+1. Open 1share on both computers.
+2. On the computer with the keyboard and mouse, choose **Host**. Click the screen on the
+   side where the guest stands (left or right of this computer).
+3. On the other computer, choose **Guest**. The host appears in the list after a moment;
+   pick it, or type its address if it doesn't appear.
+4. Type the **same password** on both (at least 8 characters) and press **Start**.
+
+Move the mouse past the edge you chose to control the guest. Move it back the other way
+to return. The tray icon turns green while you are controlling the other computer.
+
+1share remembers everything. With **Start at login** on, it starts hidden in the tray and
+reconnects by itself. Closing the window keeps it running in the tray; use **Quit** from
+the tray menu to stop it.
+
+**Tray menu:** status, **Pause sharing** (stay on this computer until you untick it),
+**Share clipboard**, **Open 1share…**, **Quit**.
+
+**Emergency key:** if anything gets stuck, press **Scroll Lock** or **Pause** on the host
+keyboard (F14 or F15 on an Apple keyboard). Control returns to the host at once. If the
+network drops, control also returns to the host within 10 seconds.
+
+**Clipboard:** when the mouse crosses to the other computer, whatever you copied goes with
+it: text up to 2 MB and pictures up to about 32 MB (for example a 4K screenshot). Choose
+*off*, *text* or *text + images* in the app (`--clipboard off|text|text+images` on the
+command line).
+
+## Network and firewall
+
+- All computers must be on the same local network.
+- The host listens on **port 24800, TCP and UDP**. Pointer movement goes over UDP when it
+  can, and falls back to TCP after 2 seconds if UDP is blocked.
+- Finding the host uses mDNS (Bonjour) on **UDP port 5353**. If it is blocked, type the
+  host's address on the guest; everything else still works.
+- Windows: the installer's rule covers all of this on private networks. If your network is
+  marked **Public**, change it to Private (Settings → Network → your network) or allow 1share
+  for public networks in Windows Defender Firewall.
+- macOS: if the firewall is on, allow incoming connections for 1share when asked.
+- Linux with ufw: `sudo ufw allow 24800 && sudo ufw allow 5353/udp`.
+
+## Security
+
+The connection uses the Noise protocol (`Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s`) with a key
+derived from the password by Argon2id: someone without the password can neither read nor
+send input. A wrong password is reported as "the password is different on the two
+computers".
+
+The password is kept in the system keychain (Windows Credential Manager, macOS Keychain,
+or the Secret Service / GNOME Keyring on Linux). The other settings are in `~/.1share.json`
+(`C:\Users\<you>\.1share.json` on Windows). If no keychain is available, the password is
+stored in that file in plain text, so pick one you don't use anywhere else.
+
+## Troubleshooting
+
+- **The guest doesn't find the host.** Both must be on the same network (not a guest Wi-Fi
+  that isolates devices), and UDP 5353 must not be blocked. Type the host's address
+  instead: the host window shows it ("This computer's address").
+- **"the password is different on the two computers"**: type it again on both; it is
+  case-sensitive.
+- **"the other computer runs an older 1share, update both"**: install the same version on
+  both computers.
+- **Connected, but the mouse doesn't cross.** Check the side: on the host, click the screen
+  where the guest really stands. With several monitors, the edge is the far left or far
+  right of all of them together.
+- **macOS: nothing happens / keys don't arrive.** Redo the Accessibility and Input
+  Monitoring steps above (remove and add again after an update), then quit and reopen 1share.
+- **Linux: "can't read the keyboard and mouse" or "can't create its virtual keyboard and
+  mouse"**: run `sudo usermod -aG input $USER`, log out and in. For an AppImage, also add the
+  udev rule 1share shows.
+- **Linux host on Wayland:** not supported, see [above](#linux-on-wayland).
+- **A Windows guest can't type into a program running as administrator**: Windows blocks
+  that unless 1share also runs as administrator.
+- **Ctrl+Alt+Del** can't be sent to a Windows guest: Windows reserves it.
+- **Touchpads:** a touchpad on a Linux host moves the pointer with one finger, without the
+  desktop's acceleration, and two-finger scrolling isn't passed on (a mouse wheel is).
+  Scrolling on Windows and macOS hosts, touchpad included, is smooth on every guest.
+- **Something is stuck.** Press Scroll Lock (F14 on a Mac keyboard) on the host. The app's
+  **Log** section (at the bottom of the window) shows what happened.
 
 ## Command line
 
+The app is the normal way to use 1share, but everything also works without a window:
+
 ```
-1share                  start with saved settings (first run asks questions)
-1share setup            change saved settings
-1share host  --side right --port 24800 --password "long secret"
-1share guest --host 192.168.1.20 --port 24800 --password "long secret"
-       guest options: --speed 1.5   (pointer speed on the guest)
-                      --swap / --no-swap   (force Ctrl<->Cmd swap on or off)
+1share                  open the app (window and tray icon)
+1share --tray           open the app hidden in the tray
+1share setup            answer the setup questions in the terminal, then run
+1share host  [--side right|left] [--port 24800] [--password P] [--clipboard MODE]
+1share guest [--host ADDRESS|auto] [--port 24800] [--password P] [--speed 1.0]
+             [--swap|--no-swap] [--clipboard MODE] [--screen WIDTHxHEIGHT]
 ```
 
-Settings are saved in `~/.1share.json` (on Windows, `C:\Users\<you>\.1share.json`).
-The password is stored there in plain text, so pick one you don't use anywhere else.
-
-## Start automatically
-
-- Windows: press Win+R, type `shell:startup`, and put a shortcut to `1share.exe` there.
-- Mac: auto-start isn't included yet. Keep a Terminal window open running `1share`.
-
-## Things to know
-
-- All computers must be on the same network and run the same 1share version.
-- The host must accept incoming connections on TCP port 24800.
-- Multiple monitors work. The switching edge is the far right (or far left) of all monitors together.
-- A Windows guest can't type into programs running "as administrator" unless 1share
-  is also started as administrator (a Windows security rule).
-- Ctrl+Alt+Del can't be sent, because Windows reserves it.
-- Clipboard sharing isn't included.
+Without `--host`, the guest finds the host by itself and, if there are several, asks which
+one. `--speed` scales the pointer speed on the guest; `--swap` / `--no-swap` forces the
+Ctrl↔Cmd swap on or off.
 
 ## Build it yourself
 
-Install Rust (https://rustup.rs), then run `cargo build --release` in this folder.
-The program is `target/release/1share` (`1share.exe` on Windows). Build on each OS for that OS.
-Pushing a tag like `v0.1.0` to GitHub builds both downloads automatically
-(see `.github/workflows/build.yml`).
+Install Rust (https://rustup.rs), then run `cargo build --release` in this folder. The
+program is `target/release/1share` (`1share.exe` on Windows). Build on each OS for that OS.
+`cargo build --release --no-default-features` builds the command-line-only version, without
+the window and tray.
+
+**Windows without Visual Studio** (the `stable-x86_64-pc-windows-gnu` toolchain): install
+[MSYS2](https://www.msys2.org) and its UCRT64 toolchain (`pacman -S mingw-w64-ucrt-x86_64-toolchain`),
+then add its `bin` folder to the end of `PATH` before building. Some dependencies need its
+`dlltool` and `as`, and its `windres` embeds the icon, version info and manifest (the build
+script copes with Git Bash's own MinGW folder coming first in `PATH`):
+
+```
+# Git Bash
+export PATH="$PATH:/c/msys64/ucrt64/bin"
+# PowerShell
+$env:PATH += ";C:\msys64\ucrt64\bin"
+```
+
+The exe gets its icon only if `assets/icon.ico` exists. CI renders it from `assets/icon.svg`;
+locally, render it yourself (for example with ImageMagick:
+`magick -background none assets/icon.svg -define icon:auto-resize=256,64,48,32,16 assets/icon.ico`).
+
+On Linux, install the development packages first (Debian / Ubuntu names):
+
+```
+sudo apt install libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libx11-dev \
+  libxcb1-dev libudev-dev libxtst-dev libxi-dev libdbus-1-dev pkg-config
+```
+
+Pushing a tag like `v0.2.0` to GitHub builds every installer and attaches them to the
+release (see `.github/workflows/build.yml`). The version comes from `Cargo.toml`.
 
 The Cargo package is named `oneshare`, because Cargo package names can't start with a
 digit. The program it builds is still called `1share`.
 
 ## How it works (in short)
 
-The host captures input with a low-level hook (Windows) or an event tap (macOS). When the
-cursor reaches the chosen edge, the host parks the cursor, blocks local input and sends the
-events over TCP. The events are encrypted with ChaCha20-Poly1305, using a key derived from
-the password. The guest replays them with `SendInput` (Windows) or `CGEvent` (macOS), and
-tells the host when the cursor leaves through its opposite edge.
+The host captures input with low-level hooks (Windows), an event tap (macOS) or evdev
+(Linux). When the cursor reaches the chosen edge, the host parks the cursor, stops local
+input and sends the events to the guest, which replays them with `SendInput` (Windows),
+`CGEvent` (macOS) or a uinput virtual device (Linux). The guest tells the host when the
+cursor leaves through its opposite edge. Hosts announce themselves with mDNS
+(`_1share._tcp`). Scrolling travels in 1/120-notch units, so touchpads and high-resolution
+wheels stay smooth.
+
+## License
+
+Copyright (C) 2026 Rakibul Hasan.
+
+1share is free software: you can use, study, share and change it under the terms of the
+GNU General Public License, version 3 or (at your option) any later version. See
+[LICENSE](LICENSE).
+
+If you distribute 1share or a modified version of it, you must release the complete source
+code of what you distribute under the same license. 1share comes with no warranty.

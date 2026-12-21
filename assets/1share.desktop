@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=1share
+GenericName=Keyboard and mouse sharing
+Comment=Use one keyboard and mouse for all your computers
+Exec=1share
+Icon=1share
+Terminal=false
+Categories=Utility;Network;
+Keywords=keyboard;mouse;kvm;share;clipboard;
+StartupWMClass=1share

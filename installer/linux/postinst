@@ -1,0 +1,18 @@
+#!/bin/sh
+# Debian/Ubuntu post-install: apply the uinput udev rule and explain the
+# one step the package can't do for the user.
+set -e
+
+if [ "$1" = "configure" ]; then
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload || true
+        udevadm trigger || true
+    fi
+    echo
+    echo "1share: to share the keyboard and mouse, your user must be in the 'input' group:"
+    echo "    sudo usermod -aG input \$USER"
+    echo "then log out and log in again."
+    echo
+fi
+
+exit 0

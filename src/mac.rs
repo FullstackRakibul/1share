@@ -1,10 +1,16 @@
-//! macOS: capture with a CGEventTap, inject by posting CGEvents.
-//! Needs Accessibility (and, for the host, Input Monitoring) permission.
+// 1share — share one keyboard and mouse between computers
+// Copyright (C) 2026 Rakibul Hasan
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! macOS: capture with a CGEventTap (on its own thread and CFRunLoop), inject
+//! by posting CGEvents. Needs Accessibility (and, for the host, Input
+//! Monitoring) permission.
 
 use crate::guest::Inject;
 use crate::host::{self, Action};
 use crate::keymap;
 use crate::plat::Rect;
+use crate::scroll::{self, MacScroll, MacUnit};
 use core_foundation::base::TCFType;
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_graphics::display::CGDisplay;
@@ -18,7 +24,8 @@ use rdev::{Button, Key};
 use std::io;
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub const OS: &str = "macos";
@@ -26,9 +33,56 @@ pub const OS: &str = "macos";
 extern "C" {
     // CoreGraphics (linked by the core-graphics crate).
     fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+    fn CGPreflightListenEventAccess() -> bool;
+    fn CGRequestListenEventAccess() -> bool;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
 }
 
 pub fn init() {}
+
+pub const ACCESSIBILITY_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+pub const INPUT_MONITORING_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
+
+/// What is still missing before input works, in words for the user.
+pub fn check_access(host: bool) -> Option<String> {
+    let trusted = unsafe { AXIsProcessTrusted() };
+    let listen = !host || unsafe { CGPreflightListenEventAccess() };
+    if trusted && listen {
+        return None;
+    }
+    let mut need = Vec::new();
+    if !trusted {
+        need.push("Accessibility");
+    }
+    if !listen {
+        need.push("Input Monitoring");
+    }
+    Some(format!(
+        "macOS needs your permission: open System Settings > Privacy & Security and turn on 1share under {}. \
+         Then quit 1share and open it again.",
+        need.join(" and ")
+    ))
+}
+
+/// Open the System Settings pages where 1share must be turned on.
+pub fn open_access_settings(host: bool) {
+    if host && !unsafe { CGPreflightListenEventAccess() } {
+        // Adds 1share to the Input Monitoring list.
+        unsafe { CGRequestListenEventAccess() };
+        let _ = std::process::Command::new("open").arg(INPUT_MONITORING_URL).status();
+    }
+    if !unsafe { AXIsProcessTrusted() } {
+        let _ = std::process::Command::new("open").arg(ACCESSIBILITY_URL).status();
+    }
+}
+
+pub fn host_blocker() -> Option<String> {
+    None
+}
 
 /// All displays together, in points (the same units events use).
 pub fn bounds() -> Rect {
@@ -76,8 +130,6 @@ fn modifier_flag(code: u16) -> Option<CGEventFlags> {
 
 static TAP_PORT: AtomicUsize = AtomicUsize::new(0);
 static HELD_MODS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-static SCROLL_ACC: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
-const POINTS_PER_LINE: f64 = 10.0;
 
 fn on_event(etype: CGEventType, ev: &CGEvent) -> Action {
     let h = host::get();
@@ -133,19 +185,16 @@ fn on_event(etype: CGEventType, ev: &CGEvent) -> Action {
         CGEventType::ScrollWheel => {
             let continuous = ev.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_IS_CONTINUOUS) != 0;
             let (dx, dy) = if continuous {
-                // Trackpad / Magic Mouse: turn pixels into whole lines.
-                let mut acc = SCROLL_ACC.lock().unwrap_or_else(|e| e.into_inner());
-                acc.0 -= ev.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2) as f64;
-                acc.1 += ev.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1) as f64;
-                let lx = (acc.0 / POINTS_PER_LINE).trunc();
-                let ly = (acc.1 / POINTS_PER_LINE).trunc();
-                acc.0 -= lx * POINTS_PER_LINE;
-                acc.1 -= ly * POINTS_PER_LINE;
-                (lx as i32, ly as i32)
-            } else {
+                // Trackpad / Magic Mouse: points, sent smoothly.
                 (
-                    -(ev.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2) as i32),
-                    ev.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1) as i32,
+                    scroll::mac_points_to_wire(-ev.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2)),
+                    scroll::mac_points_to_wire(ev.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1)),
+                )
+            } else {
+                // Mouse wheel: lines (notches).
+                (
+                    scroll::mac_lines_to_wire(-ev.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2)),
+                    scroll::mac_lines_to_wire(ev.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1)),
                 )
             };
             h.on_scroll(dx, dy)
@@ -154,61 +203,113 @@ fn on_event(etype: CGEventType, ev: &CGEvent) -> Action {
     }
 }
 
-/// Runs the event tap on this (main) thread. Blocks.
-pub fn capture() -> io::Result<()> {
-    let tap = CGEventTap::new(
-        CGEventTapLocation::HID,
-        CGEventTapPlacement::HeadInsertEventTap,
-        CGEventTapOptions::Default,
-        vec![
-            CGEventType::MouseMoved,
-            CGEventType::LeftMouseDragged,
-            CGEventType::RightMouseDragged,
-            CGEventType::OtherMouseDragged,
-            CGEventType::LeftMouseDown,
-            CGEventType::LeftMouseUp,
-            CGEventType::RightMouseDown,
-            CGEventType::RightMouseUp,
-            CGEventType::OtherMouseDown,
-            CGEventType::OtherMouseUp,
-            CGEventType::KeyDown,
-            CGEventType::KeyUp,
-            CGEventType::FlagsChanged,
-            CGEventType::ScrollWheel,
-        ],
-        |_proxy, etype, ev| {
-            if matches!(etype, CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput) {
-                let port = TAP_PORT.load(Ordering::SeqCst);
-                if port != 0 {
-                    unsafe { CGEventTapEnable(port as *mut c_void, true) };
-                }
-                return None;
-            }
-            if on_event(etype, ev) == Action::Block {
-                ev.set_type(CGEventType::Null); // swallow it
-            }
-            None
-        },
-    )
-    .map_err(|_| io::Error::other(PERMISSION_HELP))?;
+/// `CFRunLoop` may be stopped from any thread (`CFRunLoopStop` is thread-safe).
+struct SendRunLoop(CFRunLoop);
+unsafe impl Send for SendRunLoop {}
 
-    TAP_PORT.store(tap.mach_port.as_concrete_TypeRef() as usize, Ordering::SeqCst);
-    let src = tap
-        .mach_port
-        .create_runloop_source(0)
-        .map_err(|_| io::Error::other("could not create run loop source"))?;
-    unsafe {
-        CFRunLoop::get_current().add_source(&src, kCFRunLoopCommonModes);
-    }
-    tap.enable();
-    CFRunLoop::run_current();
-    Err(io::Error::other("input capture stopped"))
+/// The event tap thread; `stop()` (or drop) ends it.
+pub struct Capture {
+    run_loop: Option<SendRunLoop>,
+    thread: Option<JoinHandle<()>>,
 }
 
-pub const PERMISSION_HELP: &str = "macOS blocked keyboard/mouse access.\n  \
-Open System Settings > Privacy & Security and turn ON the app you started 1share from\n  \
-(Terminal, iTerm, or 1share itself) under BOTH 'Accessibility' and 'Input Monitoring'.\n  \
-Then quit that app completely (Cmd+Q) and start 1share again.";
+impl Capture {
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        let (Some(rl), Some(t)) = (self.run_loop.take(), self.thread.take()) else { return };
+        // Repeat in case the loop had not started running yet.
+        for _ in 0..100 {
+            rl.0.stop();
+            if t.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = t.join();
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Start the event tap on its own thread with its own run loop.
+pub fn start_capture() -> io::Result<Capture> {
+    let (tx, rx) = mpsc::channel::<Result<SendRunLoop, String>>();
+    let thread = std::thread::Builder::new().name("event-tap".into()).spawn(move || {
+        let tap = match CGEventTap::new(
+            CGEventTapLocation::HID,
+            CGEventTapPlacement::HeadInsertEventTap,
+            CGEventTapOptions::Default,
+            vec![
+                CGEventType::MouseMoved,
+                CGEventType::LeftMouseDragged,
+                CGEventType::RightMouseDragged,
+                CGEventType::OtherMouseDragged,
+                CGEventType::LeftMouseDown,
+                CGEventType::LeftMouseUp,
+                CGEventType::RightMouseDown,
+                CGEventType::RightMouseUp,
+                CGEventType::OtherMouseDown,
+                CGEventType::OtherMouseUp,
+                CGEventType::KeyDown,
+                CGEventType::KeyUp,
+                CGEventType::FlagsChanged,
+                CGEventType::ScrollWheel,
+            ],
+            |_proxy, etype, ev| {
+                if matches!(etype, CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput) {
+                    let port = TAP_PORT.load(Ordering::SeqCst);
+                    if port != 0 {
+                        unsafe { CGEventTapEnable(port as *mut c_void, true) };
+                    }
+                    return None;
+                }
+                if on_event(etype, ev) == Action::Block {
+                    ev.set_type(CGEventType::Null); // swallow it
+                }
+                None
+            },
+        ) {
+            Ok(t) => t,
+            Err(()) => {
+                let _ = tx.send(Err(PERMISSION_HELP.into()));
+                return;
+            }
+        };
+        TAP_PORT.store(tap.mach_port.as_concrete_TypeRef() as usize, Ordering::SeqCst);
+        let Ok(src) = tap.mach_port.create_runloop_source(0) else {
+            let _ = tx.send(Err("could not create run loop source".into()));
+            return;
+        };
+        let rl = CFRunLoop::get_current();
+        unsafe {
+            rl.add_source(&src, kCFRunLoopCommonModes);
+        }
+        tap.enable();
+        let _ = tx.send(Ok(SendRunLoop(rl)));
+        CFRunLoop::run_current();
+        TAP_PORT.store(0, Ordering::SeqCst);
+        HELD_MODS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    })?;
+    match rx.recv() {
+        Ok(Ok(rl)) => Ok(Capture { run_loop: Some(rl), thread: Some(thread) }),
+        Ok(Err(e)) => {
+            let _ = thread.join();
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, e))
+        }
+        Err(_) => Err(io::Error::other("event tap thread failed")),
+    }
+}
+
+pub const PERMISSION_HELP: &str = "macOS blocked keyboard/mouse access. \
+Open System Settings > Privacy & Security and turn on 1share (or the Terminal you started it from) \
+under both Accessibility and Input Monitoring. Then quit 1share completely and start it again.";
 
 // ---------------------------------------------------------------- inject
 
@@ -222,11 +323,12 @@ pub struct Injector {
     other: bool,
     last_click: Option<(Instant, Button, CGPoint)>,
     clicks: i64,
+    scroll: MacScroll,
 }
 
 impl Injector {
-    pub fn new() -> Self {
-        Injector {
+    pub fn new() -> io::Result<Self> {
+        Ok(Injector {
             pos: CGPoint::new(0.0, 0.0),
             flags: CGEventFlags::CGEventFlagNull,
             mods: Vec::new(),
@@ -236,7 +338,8 @@ impl Injector {
             other: false,
             last_click: None,
             clicks: 1,
-        }
+            scroll: MacScroll::default(),
+        })
     }
 
     fn post_mouse(&self, t: CGEventType, b: CGMouseButton, number: Option<i64>, clicks: Option<i64>) {
@@ -352,8 +455,18 @@ impl Inject for Injector {
     }
 
     fn scroll(&mut self, dx: i32, dy: i32) {
+        // Whole notches scroll by lines, everything else smoothly by pixels.
+        let (unit, wheel1, wheel2) = self.scroll.convert(dx, dy);
+        if wheel1 == 0 && wheel2 == 0 {
+            return;
+        }
+        let unit = match unit {
+            MacUnit::Line => ScrollEventUnit::LINE,
+            MacUnit::Pixel => ScrollEventUnit::PIXEL,
+        };
         let Some(src) = source() else { return };
-        if let Ok(e) = CGEvent::new_scroll_event(src, ScrollEventUnit::LINE, 2, dy, -dx, 0) {
+        if let Ok(e) = CGEvent::new_scroll_event(src, unit, 2, wheel1, wheel2, 0) {
+            e.set_flags(self.flags);
             e.post(CGEventTapLocation::HID);
         }
     }

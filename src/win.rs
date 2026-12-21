@@ -1,9 +1,16 @@
-//! Windows: capture with low-level hooks (via rdev), inject with SendInput.
+// 1share — share one keyboard and mouse between computers
+// Copyright (C) 2026 Rakibul Hasan
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Windows: capture with our own low-level hooks (WH_MOUSE_LL / WH_KEYBOARD_LL)
+//! on a dedicated thread, inject with SendInput.
 
 use crate::guest::Inject;
 use crate::keymap;
 use crate::plat::Rect;
+use crate::scroll;
 use rdev::{Button, Key};
+use std::io;
 use std::mem::size_of;
 use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -57,6 +64,15 @@ pub fn warp(x: f64, y: f64) {
     }
 }
 
+/// Nothing to ask for on Windows.
+pub fn check_access(_host: bool) -> Option<String> {
+    None
+}
+
+pub fn host_blocker() -> Option<String> {
+    None
+}
+
 fn send(input: INPUT) {
     unsafe {
         SendInput(1, &input, size_of::<INPUT>() as i32);
@@ -75,8 +91,8 @@ fn mouse(flags: u32, data: u32, dx: i32, dy: i32) {
 pub struct Injector;
 
 impl Injector {
-    pub fn new() -> Self {
-        Injector
+    pub fn new() -> io::Result<Self> {
+        Ok(Injector)
     }
 }
 
@@ -124,41 +140,163 @@ impl Inject for Injector {
     }
 
     fn scroll(&mut self, dx: i32, dy: i32) {
+        // The wire unit is WHEEL_DELTA / 120, the same as Windows: pass it straight on.
         if dy != 0 {
-            mouse(MOUSEEVENTF_WHEEL, dy.saturating_mul(120) as u32, 0, 0);
+            mouse(MOUSEEVENTF_WHEEL, scroll::win_mouse_data(dy), 0, 0);
         }
         if dx != 0 {
-            mouse(MOUSEEVENTF_HWHEEL, dx.saturating_mul(120) as u32, 0, 0);
+            mouse(MOUSEEVENTF_HWHEEL, scroll::win_mouse_data(dx), 0, 0);
         }
     }
 }
 
-/// Runs the low-level keyboard/mouse hooks on this thread. Blocks.
+// ---------------------------------------------------------------- capture
+
 #[cfg(windows)]
-pub fn capture() -> std::io::Result<()> {
+mod hooks {
     use crate::host::{self, Action};
-    use rdev::EventType;
-    rdev::grab(|ev: rdev::Event| {
-        let h = host::get();
-        let action = match ev.event_type {
-            EventType::MouseMove { x, y } => h.on_mouse(x, y, None),
-            EventType::KeyPress(k) => h.on_key(keymap::normalize_win(k), true),
-            EventType::KeyRelease(k) => h.on_key(keymap::normalize_win(k), false),
-            EventType::ButtonPress(b) => h.on_button(b, true),
-            EventType::ButtonRelease(b) => h.on_button(b, false),
-            EventType::Wheel { delta_x, delta_y } => h.on_scroll(delta_x as i32, delta_y as i32),
-        };
-        if action == Action::Pass {
-            Some(ev)
-        } else {
-            None
+    use crate::keymap;
+    use crate::scroll;
+    use rdev::Button;
+    use std::io;
+    use std::sync::mpsc;
+    use std::thread::JoinHandle;
+    use windows_sys::Win32::Foundation::{GetLastError, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+        TranslateMessage, UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED,
+        LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    };
+
+    // The callbacks run on the hook thread for every input event in the
+    // system: they only look at state, push to a channel and return.
+
+    unsafe extern "system" fn mouse_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 {
+            let info = &*(lp as *const MSLLHOOKSTRUCT);
+            if info.flags & LLMHF_INJECTED == 0 {
+                let h = host::get();
+                let delta = scroll::win_wheel_delta(info.mouseData);
+                let action = match wp as u32 {
+                    WM_MOUSEMOVE => h.on_mouse(info.pt.x as f64, info.pt.y as f64, None),
+                    WM_LBUTTONDOWN => h.on_button(Button::Left, true),
+                    WM_LBUTTONUP => h.on_button(Button::Left, false),
+                    WM_RBUTTONDOWN => h.on_button(Button::Right, true),
+                    WM_RBUTTONUP => h.on_button(Button::Right, false),
+                    WM_MBUTTONDOWN => h.on_button(Button::Middle, true),
+                    WM_MBUTTONUP => h.on_button(Button::Middle, false),
+                    m @ (WM_XBUTTONDOWN | WM_XBUTTONUP) => match (info.mouseData >> 16) & 0xffff {
+                        n @ (1 | 2) => h.on_button(Button::Unknown(n as u8), m == WM_XBUTTONDOWN),
+                        _ => Action::Pass,
+                    },
+                    WM_MOUSEWHEEL => h.on_scroll(0, delta),
+                    WM_MOUSEHWHEEL => h.on_scroll(delta, 0),
+                    _ => Action::Pass,
+                };
+                if action == Action::Block {
+                    return 1;
+                }
+            }
         }
-    })
-    .map_err(|e| std::io::Error::other(format!("cannot capture keyboard/mouse: {e:?}")))?;
-    Err(std::io::Error::other("input capture stopped"))
+        CallNextHookEx(0, code, wp, lp)
+    }
+
+    unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 {
+            let info = &*(lp as *const KBDLLHOOKSTRUCT);
+            if info.flags & LLKHF_INJECTED == 0 {
+                let down = matches!(wp as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+                let key = keymap::win_vk_to_key(info.vkCode, info.scanCode, info.flags & LLKHF_EXTENDED != 0);
+                if host::get().on_key(key, down) == Action::Block {
+                    return 1;
+                }
+            }
+        }
+        CallNextHookEx(0, code, wp, lp)
+    }
+
+    /// The hook thread; `stop()` (or drop) removes the hooks.
+    pub struct Capture {
+        thread_id: u32,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    pub fn start_capture() -> io::Result<Capture> {
+        let (tx, rx) = mpsc::channel::<Result<u32, String>>();
+        let thread = std::thread::Builder::new().name("input-hooks".into()).spawn(move || unsafe {
+            let module = GetModuleHandleW(std::ptr::null());
+            let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0);
+            let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0);
+            if kb == 0 || ms == 0 {
+                let err = GetLastError();
+                if kb != 0 {
+                    UnhookWindowsHookEx(kb);
+                }
+                if ms != 0 {
+                    UnhookWindowsHookEx(ms);
+                }
+                let _ = tx.send(Err(format!("cannot capture keyboard/mouse (error {err})")));
+                return;
+            }
+            let mut msg: MSG = std::mem::zeroed();
+            // Create this thread's message queue before anyone posts WM_QUIT to it.
+            PeekMessageW(&mut msg, 0, 0, 0, PM_NOREMOVE);
+            let _ = tx.send(Ok(GetCurrentThreadId()));
+            while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            UnhookWindowsHookEx(kb);
+            UnhookWindowsHookEx(ms);
+        })?;
+        match rx.recv() {
+            Ok(Ok(thread_id)) => Ok(Capture { thread_id, thread: Some(thread) }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(io::Error::other(e))
+            }
+            Err(_) => Err(io::Error::other("input capture thread failed")),
+        }
+    }
+
+    impl Capture {
+        pub fn stop(mut self) {
+            self.shutdown();
+        }
+
+        fn shutdown(&mut self) {
+            if let Some(t) = self.thread.take() {
+                unsafe {
+                    PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
+                }
+                let _ = t.join();
+            }
+        }
+    }
+
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            self.shutdown();
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use hooks::{start_capture, Capture};
+
+#[cfg(not(windows))]
+pub struct Capture;
+
+#[cfg(not(windows))]
+impl Capture {
+    pub fn stop(self) {}
 }
 
 #[cfg(not(windows))]
-pub fn capture() -> std::io::Result<()> {
+pub fn start_capture() -> io::Result<Capture> {
     unreachable!("type-check build only")
 }
