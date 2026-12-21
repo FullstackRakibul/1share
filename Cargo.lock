@@ -353,21 +353,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
-name = "kvmshare"
-version = "0.1.0"
-dependencies = [
- "chacha20poly1305",
- "core-foundation 0.9.4",
- "core-graphics 0.23.2",
- "getrandom",
- "rdev",
- "serde",
- "serde_json",
- "sha2",
- "windows-sys",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -407,6 +392,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "915b1b472bc21c53464d6c8461c9d3af805ba1ef837e1cac254428f4a77177b1"
 dependencies = [
  "malloc_buf",
+]
+
+[[package]]
+name = "oneshare"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "core-foundation 0.9.4",
+ "core-graphics 0.23.2",
+ "getrandom",
+ "rdev",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows-sys",
 ]
 
 [[package]]

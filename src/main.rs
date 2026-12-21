@@ -1,9 +1,9 @@
-//! kvmshare - one keyboard and mouse for a Windows PC and a Mac.
+//! 1share - one keyboard and mouse for a Windows PC and a Mac.
 //!
-//!   kvmshare                 first run asks 3 questions, then remembers them
-//!   kvmshare setup           ask the questions again
-//!   kvmshare host  [--side right|left] [--port N] [--password P]
-//!   kvmshare guest --host IP [--port N] [--password P] [--speed 1.0] [--swap|--no-swap]
+//!   1share                 first run asks 3 questions, then remembers them
+//!   1share setup           ask the questions again
+//!   1share host  [--side right|left] [--port N] [--password P]
+//!   1share guest --host IP [--port N] [--password P] [--speed 1.0] [--swap|--no-swap]
 
 #![cfg_attr(feature = "xcheck", allow(dead_code, unused_imports))]
 
@@ -61,7 +61,7 @@ fn config_path() -> PathBuf {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".kvmshare.json")
+    home.join(".1share.json")
 }
 
 fn load_config() -> Option<Config> {
@@ -107,7 +107,7 @@ fn ask_password() -> io::Result<String> {
 
 fn setup() -> io::Result<Config> {
     println!();
-    println!("=== kvmshare setup ===");
+    println!("=== 1share setup ===");
     println!("The HOST is the computer whose keyboard and mouse you use.");
     println!("The GUEST is the other computer.");
     let mode = loop {
@@ -154,12 +154,12 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 
 fn usage() -> ! {
     println!(
-        "kvmshare {}\n\n\
+        "1share {}\n\n\
          Usage:\n  \
-         kvmshare                 start with saved settings (asks on first run)\n  \
-         kvmshare setup           change the saved settings\n  \
-         kvmshare host  [--side right|left] [--port {DEFAULT_PORT}] [--password P]\n  \
-         kvmshare guest --host IP [--port {DEFAULT_PORT}] [--password P] [--speed 1.0] [--swap|--no-swap]",
+         1share                 start with saved settings (asks on first run)\n  \
+         1share setup           change the saved settings\n  \
+         1share host  [--side right|left] [--port {DEFAULT_PORT}] [--password P]\n  \
+         1share guest --host IP [--port {DEFAULT_PORT}] [--password P] [--speed 1.0] [--swap|--no-swap]",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(0);
@@ -220,7 +220,7 @@ fn start(c: Config) -> io::Result<()> {
             speed: if c.speed > 0.0 { c.speed } else { 1.0 },
             swap: c.swap,
         }),
-        other => Err(io::Error::other(format!("unknown mode '{other}' in settings - run `kvmshare setup`"))),
+        other => Err(io::Error::other(format!("unknown mode '{other}' in settings - run `1share setup`"))),
     }
 }
 
@@ -232,7 +232,7 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         None => match load_config() {
             Some(c) => {
-                println!("Using saved settings ({} mode). Run `kvmshare setup` to change them.", c.mode);
+                println!("Using saved settings ({} mode). Run `1share setup` to change them.", c.mode);
                 start(c)
             }
             None => setup().and_then(start),
@@ -241,7 +241,7 @@ fn main() {
         Some("host") | Some("guest") => config_from_args(&args).and_then(start),
         Some("-h") | Some("--help") | Some("help") => usage(),
         Some("-V") | Some("--version") => {
-            println!("kvmshare {}", env!("CARGO_PKG_VERSION"));
+            println!("1share {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         Some(other) => {

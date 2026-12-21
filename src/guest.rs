@@ -124,7 +124,7 @@ impl<I: Inject> Guest<I> {
 
 pub fn run(cfg: GuestConfig) -> io::Result<()> {
     let stretched = proto::stretch_password(&cfg.password);
-    println!("kvmshare guest: connecting to {}:{} ...", cfg.host, cfg.port);
+    println!("1share guest: connecting to {}:{} ...", cfg.host, cfg.port);
     loop {
         match connect(&cfg) {
             Ok(s) => match session(s, &cfg, &stretched) {

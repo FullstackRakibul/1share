@@ -228,7 +228,7 @@ pub fn run(cfg: HostConfig) -> io::Result<()> {
     .map_err(|_| io::Error::other("host already running"))?;
 
     let listener = TcpListener::bind(("0.0.0.0", cfg.port))?;
-    println!("kvmshare host is running.");
+    println!("1share host is running.");
     println!("  On the other computer run the guest with this address: {}", local_ip_hint());
     println!("  Port: {}   Guest screen is on the {:?} side.", cfg.port, cfg.side);
     println!("  Move the mouse past the {:?} edge to control the guest.", cfg.side);

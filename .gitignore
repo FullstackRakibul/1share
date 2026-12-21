@@ -10,7 +10,7 @@ target/
 *.app/
 
 # Local runtime config (normally lives in $HOME, but don't commit a stray copy)
-.kvmshare.json
+.1share.json
 
 # Logs
 *.log

@@ -19,7 +19,7 @@ pub fn park_point() -> (f64, f64) {
 pub fn warp(_x: f64, _y: f64) {}
 
 pub fn capture() -> std::io::Result<()> {
-    Err(std::io::Error::other("kvmshare supports Windows and macOS only"))
+    Err(std::io::Error::other("1share supports Windows and macOS only"))
 }
 
 pub struct Injector;

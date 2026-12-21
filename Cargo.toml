@@ -1,9 +1,15 @@
 [package]
-name = "kvmshare"
+name = "oneshare"
 version = "0.1.0"
 edition = "2021"
-description = "Share one keyboard and mouse between Windows and macOS over the LAN"
+description = "1share - share one keyboard and mouse between computers over the LAN"
 license = "MIT"
+
+# Cargo package names cannot start with a digit, so the package is "oneshare"
+# and the program it builds is "1share".
+[[bin]]
+name = "1share"
+path = "src/main.rs"
 
 [features]
 # Developer-only: type-check the Windows/macOS code on another OS (never links).

@@ -21,17 +21,17 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory kvmshare-windows | Out-Null
-          Copy-Item target/release/kvmshare.exe, README.md kvmshare-windows/
-          Compress-Archive -Path kvmshare-windows -DestinationPath kvmshare-windows-x64.zip
+          New-Item -ItemType Directory 1share-windows | Out-Null
+          Copy-Item target/release/1share.exe, README.md 1share-windows/
+          Compress-Archive -Path 1share-windows -DestinationPath 1share-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: kvmshare-windows-x64
-          path: kvmshare-windows-x64.zip
+          name: 1share-windows-x64
+          path: 1share-windows-x64.zip
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: kvmshare-windows-x64.zip
+          files: 1share-windows-x64.zip
 
   macos:
     runs-on: macos-latest
@@ -46,19 +46,19 @@ jobs:
           cargo build --release --target x86_64-apple-darwin
       - name: Package (one binary for Apple Silicon and Intel)
         run: |
-          mkdir kvmshare-macos
-          lipo -create -output kvmshare-macos/kvmshare \
-            target/aarch64-apple-darwin/release/kvmshare \
-            target/x86_64-apple-darwin/release/kvmshare
-          codesign --force --sign - kvmshare-macos/kvmshare
-          cp install-mac.sh README.md kvmshare-macos/
-          chmod +x kvmshare-macos/kvmshare kvmshare-macos/install-mac.sh
-          zip -r kvmshare-macos-universal.zip kvmshare-macos
+          mkdir 1share-macos
+          lipo -create -output 1share-macos/1share \
+            target/aarch64-apple-darwin/release/1share \
+            target/x86_64-apple-darwin/release/1share
+          codesign --force --sign - 1share-macos/1share
+          cp install-mac.sh README.md 1share-macos/
+          chmod +x 1share-macos/1share 1share-macos/install-mac.sh
+          zip -r 1share-macos-universal.zip 1share-macos
       - uses: actions/upload-artifact@v4
         with:
-          name: kvmshare-macos-universal
-          path: kvmshare-macos-universal.zip
+          name: 1share-macos-universal
+          path: 1share-macos-universal.zip
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: kvmshare-macos-universal.zip
+          files: 1share-macos-universal.zip

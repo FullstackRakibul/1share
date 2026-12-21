@@ -206,9 +206,9 @@ pub fn capture() -> io::Result<()> {
 }
 
 pub const PERMISSION_HELP: &str = "macOS blocked keyboard/mouse access.\n  \
-Open System Settings > Privacy & Security and turn ON the app you started kvmshare from\n  \
-(Terminal, iTerm, or kvmshare itself) under BOTH 'Accessibility' and 'Input Monitoring'.\n  \
-Then quit that app completely (Cmd+Q) and start kvmshare again.";
+Open System Settings > Privacy & Security and turn ON the app you started 1share from\n  \
+(Terminal, iTerm, or 1share itself) under BOTH 'Accessibility' and 'Input Monitoring'.\n  \
+Then quit that app completely (Cmd+Q) and start 1share again.";
 
 // ---------------------------------------------------------------- inject
 

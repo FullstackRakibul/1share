@@ -129,7 +129,7 @@ pub fn handshake<S: Read + Write>(
     let mut theirs = [0u8; 21];
     s.read_exact(&mut theirs)?;
     if &theirs[..4] != MAGIC {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a kvmshare peer"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a 1share peer"));
     }
     if theirs[4] != PROTOCOL_VERSION {
         return Err(io::Error::new(
