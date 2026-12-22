@@ -1,6 +1,16 @@
 # 1share
 
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/FullstackRakibul/1share)](https://github.com/FullstackRakibul/1share/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/FullstackRakibul/1share/build.yml?label=build)](https://github.com/FullstackRakibul/1share/actions/workflows/build.yml)
+
 **One keyboard and mouse for all your computers: Windows, macOS and Linux.**
+
+[![Watch the 47-second intro](docs/media/1share-intro-poster.jpg)](https://fullstackrakibul.github.io/1share/#watch)
+
+[▶ Watch the 47-second intro](https://fullstackrakibul.github.io/1share/#watch)
+
+**Website:** https://fullstackrakibul.github.io/1share/
 
 Move the mouse off the edge of one screen and it appears on the next computer, and your
 typing follows the mouse. 1share connects the computers over your local network, so

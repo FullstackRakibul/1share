@@ -1,0 +1,89 @@
+name: Bug report
+description: Something doesn't work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Security problems go to the Security tab, not here**
+        (see [SECURITY.md](https://github.com/FullstackRakibul/1share/blob/main/SECURITY.md)).
+
+        **Host** = the computer whose keyboard and mouse you use. **Guest** = the computer you control.
+
+  - type: input
+    id: version
+    attributes:
+      label: 1share version
+      description: Shown in the app window, or run `1share --version`.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+
+  - type: input
+    id: host-os
+    attributes:
+      label: Host OS and version
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+
+  - type: input
+    id: guest-os
+    attributes:
+      label: Guest OS and version
+      description: On Linux, also say X11 or Wayland.
+      placeholder: "Ubuntu 24.04, Wayland"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network
+      options:
+        - Both wired
+        - Both on Wi-Fi
+        - One wired, one on Wi-Fi
+        - Other / not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start 1share as host on ...
+        2. Start 1share as guest on ...
+        3. Move the mouse to the right edge ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Copy the app's **Log** section (bottom of the window) from the host and the guest. Remove anything private.
+      render: shell
+
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and this hasn't been reported yet.
+          required: true
