@@ -1,0 +1,31 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Get help from IT · 1share</title><style>:root{--bg:#0d0d10;--card:#17171c;--line:#26262e;--ink:#f4f1ec;--mute:#a7a3ad;--acc:#ff7a1a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Segoe UI",sans-serif}
+h1{font-size:32px;letter-spacing:-.02em;margin:0 0 8px}p{color:var(--mute)}
+.wrap{max-width:760px;margin:0 auto;padding:40px 22px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin:18px 0}
+button,.btn{display:inline-flex;align-items:center;gap:8px;background:var(--acc);color:#1a0e05;border:0;border-radius:10px;padding:12px 20px;font:600 16px system-ui;cursor:pointer;text-decoration:none;min-height:46px}
+.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+code{font:14px ui-monospace,Consolas,monospace;background:#0a0a0d;border:1px solid var(--line);border-radius:6px;padding:2px 6px;word-break:break-all}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.muted{color:var(--mute);font-size:14px}
+
+ol{padding-left:20px}li{margin:6px 0}pre{font:13px ui-monospace,Consolas,monospace;background:#0a0a0d;border:1px solid var(--line);border-radius:8px;padding:10px 12px;white-space:pre-wrap;word-break:break-all;user-select:all}</style></head><body><div class="wrap">
+<h1>IT wants to help with your computer</h1>
+<p>Nothing is installed. You'll be asked to Allow before anyone can see your screen, and you can stop at any time.</p>
+<div class="card">
+<ol><li>Click the button to download <b>1share Assist</b> (a small file).</li><li>Open the downloaded file.</li><li>Click <b>Allow control</b> or <b>View only</b>.</li></ol>
+<div class="row"><a class="btn" id="dl" href="/d/{{TOKEN}}/{{OS}}">Download 1share Assist</a><span class="muted" id="osn"></span></div>
+<p class="muted" id="hint"></p><pre id="cmd" hidden></pre></div>
+<p class="muted">Only continue if you asked IT for help. Link code: <code>{{TOKEN}}</code></p></div>
+<script>
+const os='{{OS}}',file='{{FILE}}',n={windows:'for Windows',macos:'for macOS',linux:'for Linux'};
+document.getElementById('osn').textContent=n[os]||'';
+const hint=document.getElementById('hint'),cmd=document.getElementById('cmd');
+if(os==='windows'){hint.textContent='If Windows says "Windows protected your PC", click More info, then Run anyway.'}
+else{
+ // A downloaded program can't be started by double-clicking on macOS or Linux: run it from Terminal.
+ hint.textContent=os==='macos'
+  ?'On a Mac, open Terminal and paste this. The first time, macOS asks you to allow Screen Recording and Accessibility for it in System Settings; allow both, then run the last line again.'
+  :'On Linux, open a terminal and paste this:';
+ cmd.textContent=`cd ~/Downloads\nchmod +x '${file}'\n`+(os==='macos'?`xattr -c '${file}'\n`:'')+`'./${file}'`;cmd.hidden=false}
+</script></body></html>
