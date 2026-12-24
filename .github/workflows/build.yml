@@ -163,9 +163,11 @@ jobs:
           sudo apt-get update
           # The first line is what the GUI and tray need; libxtst/libxi (rdev's
           # x11 types) and libdbus (keyring's Secret Service) are needed to link.
+          # The third line is Remote's screen capture (xcap: X11, PipeWire, Wayland).
           sudo apt-get install -y --no-install-recommends \
             libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libx11-dev libxcb1-dev libudev-dev \
             libxtst-dev libxi-dev libdbus-1-dev pkg-config \
+            libclang-dev libxrandr-dev libpipewire-0.3-dev libwayland-dev libegl-dev \
             patchelf
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

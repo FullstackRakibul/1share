@@ -21,6 +21,8 @@ there are no cables, no KVM switch and no account.
 - Copy on one computer, paste on the other: text and pictures.
 - Everything sent over the network is encrypted with your shared password.
 - Ctrl and Cmd are swapped automatically between PC and Mac, so **Ctrl+C on the PC = Cmd+C on the Mac**.
+- **Remote (preview):** help someone on the office network by sending a link: they run a
+  small file, click Allow, and you see and control their screen in a 1share window.
 
 **Host** = the computer whose keyboard and mouse you use.
 **Guest** = a computer you control from the host.
@@ -127,7 +129,8 @@ reconnects by itself. Closing the window keeps it running in the tray; use **Qui
 the tray menu to stop it.
 
 **Tray menu:** status, **Pause sharing** (stay on this computer until you untick it),
-**Share clipboard**, **Open 1share…**, **Quit**.
+**Share clipboard**, the number of Remote sessions, **Create remote link** (copies a new
+link, see [Remote](#remote-preview)), **Open 1share…**, **Quit**.
 
 **Emergency key:** if anything gets stuck, press **Scroll Lock** or **Pause** on the host
 keyboard (F14 or F15 on an Apple keyboard). Control returns to the host at once. If the
@@ -137,6 +140,77 @@ network drops, control also returns to the host within 10 seconds.
 it: text up to 2 MB and pictures up to about 32 MB (for example a 4K screenshot). Choose
 *off*, *text* or *text + images* in the app (`--clipboard off|text|text+images` on the
 command line).
+
+## Remote (preview)
+
+See and control another computer's screen: for helping a colleague, or reaching your own
+computer in the next room. The person being helped installs nothing.
+
+> **Preview: the connection is not encrypted yet.** Pictures and keystrokes cross the
+> network readable. Use Remote only between your own computers or on a test network until
+> encryption arrives.
+
+1. Open the **Remote** tab and click **Create link** (or **Create remote link** in the tray,
+   which also copies it). The link looks like `http://192.168.1.20:24810/j/K7Q2-9PXM`.
+2. Send it (chat, email). It works for one computer, for 10 minutes; the countdown shows
+   under the link.
+3. The other person opens it, downloads **1share Assist** and runs it. The file is named
+   like `1share-assist_192.168.1.20-24810_K7Q2-9PXM.exe`: the name carries your address and
+   the one-time code, so they type nothing. (Don't rename it; a browser's " (1)" is fine.)
+4. Assist asks **Allow control**, **View only** or **Deny**. Their computer then appears under
+   **Sessions** with its name, network address, mode and time.
+5. **Open** shows their screen in a 1share window, scaled to fit. With control allowed, your
+   mouse and keyboard work there (Ctrl and Cmd swap between PC and Mac). **End** stops the
+   session and closes Assist on their computer; so does closing Assist there.
+
+Before Assist connects, the link page and download can be opened again; the first Assist
+to connect uses the link up. Five wrong or expired links from one address block that
+address for a minute (computers behind the same router share one address).
+
+Every session is written to `~/.1share-sessions.log` (`C:\Users\<you>\.1share-sessions.log`):
+who, from which address, view or control, when, how long, and who ended it. It also shows
+in the Log on the Settings tab.
+
+**Address in links:** the computer's main network address. For Tailscale or a second
+network card, start the app with `1share --address 100.64.0.7` (an IPv4 address or a host
+name).
+
+**The Assist files 1share hands out:** a folder called `assist` next to the 1share program:
+
+```
+1share(.exe)
+assist/
+  1share-assist.exe        <- Windows build of 1share-assist
+  1share-assist-macos      <- macOS build
+  1share-assist-linux      <- Linux build
+```
+
+Only the ones you need (most offices: the Windows one). If `assist/` has no build for the
+helper's own OS, 1share uses the `1share-assist` next to it, which `cargo build` puts there.
+Mac and Linux users get the exact Terminal commands on the link page, because a downloaded
+program can't be started by double-clicking there.
+
+**On the computer being helped:**
+
+- Windows: nothing to set up. Unsigned builds trigger a SmartScreen warning (More info → Run
+  anyway). Assist can't click into windows that run as administrator unless it runs as
+  administrator too.
+- macOS: the first time, allow **Screen Recording** and **Accessibility** for Assist in
+  System Settings.
+- Linux: works on X11. On Wayland the desktop asks to approve screen sharing.
+
+**What was tested.** Windows 11, one PC, View only: link → link page → download → Assist reads
+its own file name, connects and streams the real screen (1920×1080 at 125 % scaling, sent as
+1600×900) → End closes Assist → `sessions.log` (`cargo test live_session -- --ignored`).
+Automated tests cover tokens, expiry, single use, the per-address limit, the link page and
+download name, file-name parsing, the input messages and ending a session. Earlier rounds of
+the prototype also tested, on Linux with a virtual screen, clicks landing within 1 px and
+typing with capitals. **Not tested yet:** control between two real computers (including
+clicks at 125 % and 150 % display scaling), the in-app viewer by hand, macOS and Linux.
+
+**Not in the preview yet:** encryption, an always-on-top sharing bar and a stop key in
+Assist (its console window is the indicator for now), smoother video (H.264), choosing a
+monitor, and an Assist file that can be reused for the next session.
 
 ## Network and firewall
 
@@ -150,6 +224,9 @@ command line).
   for public networks in Windows Defender Firewall.
 - macOS: if the firewall is on, allow incoming connections for 1share when asked.
 - Linux with ufw: `sudo ufw allow 24800 && sudo ufw allow 5353/udp`.
+- Remote: the helper's 1share listens on **TCP port 24810** once a link is created (the
+  computer being helped only connects out). Windows' installer rule covers it; with ufw,
+  `sudo ufw allow 24810/tcp` on the helper's computer.
 
 ## Security
 
@@ -197,6 +274,7 @@ The app is the normal way to use 1share, but everything also works without a win
 ```
 1share                  open the app (window and tray icon)
 1share --tray           open the app hidden in the tray
+1share --address A      with either of those: Remote links use address A
 1share setup            answer the setup questions in the terminal, then run
 1share host  [--side right|left] [--port 24800] [--password P] [--clipboard MODE]
 1share guest [--host ADDRESS|auto] [--port 24800] [--password P] [--speed 1.0]
@@ -209,10 +287,17 @@ Ctrl↔Cmd swap on or off.
 
 ## Build it yourself
 
-Install Rust (https://rustup.rs), then run `cargo build --release` in this folder. The
-program is `target/release/1share` (`1share.exe` on Windows). Build on each OS for that OS.
-`cargo build --release --no-default-features` builds the command-line-only version, without
-the window and tray.
+Install Rust (https://rustup.rs), then run `cargo build --release` in this folder. You get
+`target/release/1share` and `target/release/1share-assist` (`.exe` on Windows). Build on
+each OS for that OS. `cargo build --release --no-default-features --features share` builds
+the command-line-only version, without the window, tray and Remote.
+
+Cargo features: `gui` (window and tray), `share` (keyboard and mouse sharing), `remote`
+(Remote's helper side; includes `assist`), all on by default. 1share Assist alone, smallest:
+
+```
+cargo build --release --no-default-features --features assist --bin 1share-assist
+```
 
 **Windows without Visual Studio** (the `stable-x86_64-pc-windows-gnu` toolchain): install
 [MSYS2](https://www.msys2.org) and its UCRT64 toolchain (`pacman -S mingw-w64-ucrt-x86_64-toolchain`),
@@ -235,8 +320,11 @@ On Linux, install the development packages first (Debian / Ubuntu names):
 
 ```
 sudo apt install libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libx11-dev \
-  libxcb1-dev libudev-dev libxtst-dev libxi-dev libdbus-1-dev pkg-config
+  libxcb1-dev libudev-dev libxtst-dev libxi-dev libdbus-1-dev pkg-config \
+  libclang-dev libxrandr-dev libpipewire-0.3-dev libwayland-dev libegl-dev
 ```
+
+(The last line is Remote's screen capture.)
 
 Pushing a tag like `v0.2.0` to GitHub builds every installer and attaches them to the
 release (see `.github/workflows/build.yml`). The version comes from `Cargo.toml`.

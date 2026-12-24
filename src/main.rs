@@ -6,6 +6,7 @@
 //!
 //!   1share                 the app (window + tray icon)
 //!   1share --tray          the app, starting hidden in the tray
+//!   1share --address A     the app; Remote links use address A (Tailscale, a second network card)
 //!   1share setup           ask the setup questions on the terminal, then run
 //!   1share host  [--side right|left] [--port N] [--password P] [--clipboard MODE]
 //!   1share guest [--host ADDRESS|auto] [--port N] [--password P] [--speed 1.0]
@@ -16,40 +17,16 @@
 #![cfg_attr(all(windows, feature = "gui", not(test)), windows_subsystem = "windows")]
 #![cfg_attr(feature = "xcheck", allow(dead_code, unused_imports))]
 
-mod status;
-
-mod clip;
-mod runner;
-mod discover;
-mod guest;
-mod host;
-mod keymap;
-mod plat;
-mod proto;
-mod scroll;
-mod settings;
-
 #[cfg(feature = "gui")]
-mod gui;
-
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(any(target_os = "macos", feature = "xcheck"))]
-mod mac;
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-mod other;
-#[cfg(any(windows, feature = "xcheck"))]
-mod win;
-
-use clip::ClipMode;
-use discover::Found;
-use proto::Side;
-use settings::{Config, DEFAULT_PORT};
+use oneshare::app;
+use oneshare::core::config::{self as settings, Config, DEFAULT_PORT};
+use oneshare::core::discovery::Found;
+use oneshare::core::proto::Side;
+use oneshare::features::share::clipboard::{self as clip, ClipMode};
+use oneshare::features::share::{guest, host};
+use oneshare::platform as plat;
+use oneshare::{APP_NAME, VERSION};
 use std::io::{self, BufRead, Write};
-
-/// The program's name as users see it (the Cargo package is "oneshare").
-pub const APP_NAME: &str = "1share";
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(windows)]
 mod console {
@@ -150,6 +127,7 @@ fn usage() -> ! {
          Usage:\n  \
          {APP_NAME}                 open the app (window and tray icon)\n  \
          {APP_NAME} --tray          open the app hidden in the tray\n  \
+         {APP_NAME} --address A     with either of those: Remote links use address A\n  \
          {APP_NAME} setup           answer the setup questions here, then run\n  \
          {APP_NAME} host  [--side right|left] [--port {DEFAULT_PORT}] [--password P] [--clipboard MODE]\n  \
          {APP_NAME} guest [--host ADDRESS|auto] [--port {DEFAULT_PORT}] [--password P] [--speed 1.0]\n  \
@@ -244,14 +222,34 @@ fn run_cli(c: Config) -> io::Result<()> {
     }
 }
 
+/// Removes `name VALUE` from the arguments and returns VALUE.
+fn take_flag(args: &mut Vec<String>, name: &str) -> Option<String> {
+    let i = args.iter().position(|a| a == name)?;
+    let v = args.get(i + 1).cloned();
+    args.drain(i..(i + 2).min(args.len()));
+    v
+}
+
 fn main() {
     plat::init();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Remote: the address put into links. Like the prototype's --address.
+    let remote_address = take_flag(&mut args, "--address");
+    #[cfg(feature = "remote")]
+    if let Some(a) = &remote_address {
+        if !oneshare::features::remote::server::valid_address(a) {
+            console::attach();
+            eprintln!("--address must be an IPv4 address or a host name (letters, digits, dots, dashes).");
+            std::process::exit(2);
+        }
+    }
+    #[cfg(not(feature = "gui"))]
+    let _ = remote_address; // Remote links are made in the app only.
     let first = args.first().map(String::as_str);
 
     #[cfg(feature = "gui")]
     if matches!(first, None | Some("--tray")) {
-        if let Err(e) = gui::run(first == Some("--tray")) {
+        if let Err(e) = app::run(first == Some("--tray"), remote_address) {
             console::attach();
             eprintln!("Error: {e}");
             std::process::exit(1);
