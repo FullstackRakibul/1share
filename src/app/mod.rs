@@ -11,7 +11,7 @@
 //! The GUI owns the main thread; the features run on their own threads and the
 //! window reads their state.
 
-mod theme;
+pub(crate) mod theme;
 mod tray;
 mod tabs {
     #[cfg(feature = "remote")]

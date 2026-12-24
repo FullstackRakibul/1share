@@ -7,18 +7,12 @@ license = "GPL-3.0-or-later"
 readme = "README.md"
 
 # Cargo package names cannot start with a digit, so the package is "oneshare"
-# and the programs it builds are "1share" and "1share-assist".
+# and the program it builds is "1share". There is only one program: the copy a
+# Remote link hands out is 1share itself, renamed (see features/remote).
 [[bin]]
 name = "1share"
 path = "src/main.rs"
 required-features = ["share"]
-
-# The small portable program the person being helped runs (Remote, link mode).
-# Smallest build: cargo build --release --no-default-features --features assist --bin 1share-assist
-[[bin]]
-name = "1share-assist"
-path = "src/bin/assist.rs"
-required-features = ["assist"]
 
 [features]
 default = ["gui", "share", "remote"]
@@ -30,11 +24,10 @@ share = [
     "dep:mdns-sd", "dep:arboard", "dep:png", "dep:keyring",
     "dep:evdev", "dep:x11rb", "dep:libc",
 ]
-# Remote, helper side: links, the link page, Assist downloads, sessions, the viewer.
-# Includes `assist`, so a normal build also gives the 1share-assist it hands out.
-remote = ["assist", "dep:httparse", "dep:getrandom"]
-# 1share Assist: screen capture, JPEG frames, mouse and keyboard playback, the Allow dialog.
-assist = ["dep:xcap", "dep:enigo", "dep:rfd", "dep:image", "dep:tungstenite"]
+# Remote: links, the link page, downloads, sessions and the viewer (helper side), and
+# Assist mode (screen capture, JPEG frames, mouse and keyboard playback), which the
+# same program runs when its file name carries a session. Needs the window.
+remote = ["gui", "dep:httparse", "dep:getrandom", "dep:xcap", "dep:enigo", "dep:image", "dep:tungstenite"]
 # Developer-only: type-check the Windows/macOS code on another OS (never links).
 xcheck = ["share", "dep:windows-sys", "dep:core-graphics", "dep:core-foundation"]
 
@@ -67,7 +60,7 @@ core-foundation = { version = "0.9", optional = true, default-features = false }
 eframe = { version = "0.38", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 tray-icon = { version = "0.28", optional = true }
 auto-launch = { version = "0.6", optional = true }
-# Remote. Helper: HTTP request heads, one-time tokens. Assist: capture, input, Allow dialog.
+# Remote. Helper: HTTP request heads, one-time tokens. Assist mode: capture, input.
 # Both: WebSockets (sync) and JPEG.
 httparse = { version = "1", optional = true }
 getrandom = { version = "0.2", optional = true }
@@ -75,8 +68,6 @@ tungstenite = { version = "0.24", optional = true, default-features = false, fea
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg"] }
 xcap = { version = "0.11", optional = true, default-features = false }
 enigo = { version = "0.2", optional = true }
-# 0.18: same gtk-sys as the tray on Linux; gtk3 backend, so no async runtime.
-rfd = { version = "0.18", optional = true, default-features = false, features = ["gtk3"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [

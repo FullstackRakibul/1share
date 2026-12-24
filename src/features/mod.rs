@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What 1share does: share one keyboard and mouse (`share`), and see and control
-//! another computer's screen (`remote`; its Assist side alone with `assist`).
+//! another computer's screen (`remote`: the helper's side and Assist mode).
 
-#[cfg(feature = "assist")]
+#[cfg(feature = "remote")]
 pub mod remote;
 #[cfg(feature = "share")]
 pub mod share;

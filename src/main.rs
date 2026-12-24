@@ -8,9 +8,13 @@
 //!   1share --tray          the app, starting hidden in the tray
 //!   1share --address A     the app; Remote links use address A (Tailscale, a second network card)
 //!   1share setup           ask the setup questions on the terminal, then run
+//!   1share assist [LINK]   Assist mode: share this screen with a helper (asks for the link)
 //!   1share host  [--side right|left] [--port N] [--password P] [--clipboard MODE]
 //!   1share guest [--host ADDRESS|auto] [--port N] [--password P] [--speed 1.0]
 //!                [--swap|--no-swap] [--clipboard MODE] [--screen WxH]
+//!
+//! Named like `1share_<ip>-<port>_<TOKEN>(.exe)` (a download from a Remote link),
+//! 1share starts in Assist mode instead: see `features::remote`.
 
 // A GUI program on Windows: no console window. CLI commands attach to the
 // console they were started from.
@@ -129,6 +133,7 @@ fn usage() -> ! {
          {APP_NAME} --tray          open the app hidden in the tray\n  \
          {APP_NAME} --address A     with either of those: Remote links use address A\n  \
          {APP_NAME} setup           answer the setup questions here, then run\n  \
+         {APP_NAME} assist [LINK]   share this screen with a helper (Remote)\n  \
          {APP_NAME} host  [--side right|left] [--port {DEFAULT_PORT}] [--password P] [--clipboard MODE]\n  \
          {APP_NAME} guest [--host ADDRESS|auto] [--port {DEFAULT_PORT}] [--password P] [--speed 1.0]\n  \
          {:w$}       [--swap|--no-swap] [--clipboard MODE] [--screen WIDTHxHEIGHT]\n\n\
@@ -233,6 +238,16 @@ fn take_flag(args: &mut Vec<String>, name: &str) -> Option<String> {
 fn main() {
     plat::init();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // A copy downloaded from a Remote link carries its session in its file name: it runs
+    // Assist mode only (no tray, no tabs, no settings) and exits when the session ends.
+    #[cfg(feature = "remote")]
+    {
+        use oneshare::features::remote::{self, assist, Launch};
+        match remote::launch(&remote::own_file_name(), &args) {
+            Launch::App => {}
+            start => return assist::run(start),
+        }
+    }
     // Remote: the address put into links. Like the prototype's --address.
     let remote_address = take_flag(&mut args, "--address");
     #[cfg(feature = "remote")]

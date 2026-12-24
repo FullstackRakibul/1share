@@ -86,7 +86,7 @@ impl Remote {
         card(ui, |ui| {
             ui.label(RichText::new("Help someone with their computer").strong());
             ui.label(
-                RichText::new("Send them a link. They open it, run 1share Assist and click Allow; their screen shows up below.")
+                RichText::new("Send them a link. They open it, run the 1share it downloads and click Allow; their screen shows up below.")
                     .small()
                     .color(MUTED),
             );

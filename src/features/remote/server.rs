@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Rakibul Hasan
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The helper's server on port 24810: one-time links, the link page, Assist
-//! downloads, Assist's WebSocket, and the session log.
+//! The helper's server on port 24810: one-time links, the link page, the download
+//! (1share itself, renamed to carry the session), Assist's WebSocket, and the session log.
 //!
 //! Plain blocking std::net, one thread per connection, like the rest of 1share.
 //! WebSockets use tungstenite on the raw `TcpStream` (short read timeouts let one
@@ -16,7 +16,7 @@
 //! PREVIEW: NOT encrypted (phase 1c). Test on your own computers only.
 
 use super::session::{self, Ended, Mode, Session};
-use super::{assist_file_name, PORT};
+use super::{session_file_name, PORT};
 use crate::log;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
@@ -318,6 +318,71 @@ impl Write for Replay {
     }
 }
 
+// ---------------------------------------------------------------- what is downloaded
+
+/// The 1share programs the link page hands out. The helper's own program serves its
+/// own OS; the others come from `builds/` next to the helper's app.
+#[derive(Debug, Clone)]
+pub struct Builds {
+    /// This program (for an AppImage: the AppImage file).
+    pub own: PathBuf,
+    /// `builds/`: 1share-windows.exe, 1share-macos, 1share-linux.
+    pub dir: PathBuf,
+}
+
+/// What the person being helped sees as their OS.
+fn os_label(os: &str) -> &'static str {
+    match os {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        _ => "Linux",
+    }
+}
+
+impl Builds {
+    /// The running program and the `builds/` folder next to the app: beside the exe,
+    /// beside `1share.app` on a Mac, beside the AppImage on Linux.
+    pub fn of_this_app() -> Builds {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let appimage = std::env::var_os("APPIMAGE").filter(|_| cfg!(target_os = "linux")).map(PathBuf::from);
+        let own = appimage.unwrap_or(exe);
+        let bundle = own.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
+        let app_dir = bundle.unwrap_or(&own).parent().map(PathBuf::from).unwrap_or_default();
+        Builds { own, dir: app_dir.join("builds") }
+    }
+
+    /// The file name in `builds/` for an OS.
+    pub fn file_name(os: &str) -> &'static str {
+        match os {
+            "windows" => "1share-windows.exe",
+            "macos" => "1share-macos",
+            _ => "1share-linux",
+        }
+    }
+
+    /// The program to hand out for `os`. Err: what is missing, in words for the link page.
+    pub fn find(&self, os: &str) -> Result<PathBuf, String> {
+        let path = if os == std::env::consts::OS { self.own.clone() } else { self.dir.join(Self::file_name(os)) };
+        if path.is_file() {
+            Ok(path)
+        } else if os == std::env::consts::OS {
+            Err(path.display().to_string())
+        } else {
+            Err(format!("builds/{}", Self::file_name(os)))
+        }
+    }
+}
+
+/// Keeps or drops a `<!--name-->...<!--/name-->` part of a page.
+fn section(page: String, name: &str, keep: bool) -> String {
+    let (open, close) = (format!("<!--{name}-->"), format!("<!--/{name}-->"));
+    match (page.find(&open), page.find(&close)) {
+        (Some(a), Some(b)) if a < b && keep => page.replacen(&close, "", 1).replacen(&open, "", 1),
+        (Some(a), Some(b)) if a < b => format!("{}{}", &page[..a], &page[b + close.len()..]),
+        _ => page,
+    }
+}
+
 // ---------------------------------------------------------------- the server
 
 /// A link the helper made.
@@ -330,13 +395,10 @@ pub struct Link {
 struct Inner {
     gate: Mutex<Gate>,
     sessions: Mutex<Vec<Arc<Session>>>,
-    /// Put into links and Assist file names.
+    /// Put into links and download file names.
     address: String,
     port: u16,
-    /// `assist/` next to 1share: the Assist builds handed out.
-    assist_dir: PathBuf,
-    /// The folder 1share runs from (a `cargo build` puts 1share-assist there).
-    exe_dir: PathBuf,
+    builds: Builds,
     log_path: PathBuf,
 }
 
@@ -369,24 +431,23 @@ impl Server {
     pub fn start(address: Option<String>) -> io::Result<Server> {
         let listener = TcpListener::bind(("0.0.0.0", PORT))
             .map_err(|e| io::Error::new(e.kind(), format!("port {PORT} is busy or blocked: {e}")))?;
-        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default();
         let log_path = home().join(".1share-sessions.log");
-        Ok(Self::serve(listener, address.unwrap_or_else(lan_ip), exe_dir, log_path))
+        Ok(Self::serve(listener, address.unwrap_or_else(lan_ip), Builds::of_this_app(), log_path))
     }
 
-    fn serve(listener: TcpListener, address: String, exe_dir: PathBuf, log_path: PathBuf) -> Server {
+    fn serve(listener: TcpListener, address: String, builds: Builds, log_path: PathBuf) -> Server {
         let port = listener.local_addr().map(|a| a.port()).unwrap_or(PORT);
-        let inner = Arc::new(Inner {
-            gate: Mutex::new(Gate::default()),
-            sessions: Mutex::new(Vec::new()),
-            address,
-            port,
-            assist_dir: exe_dir.join("assist"),
-            exe_dir,
-            log_path,
-        });
+        let inner = Arc::new(Inner { gate: Mutex::new(Gate::default()), sessions: Mutex::new(Vec::new()), address, port, builds, log_path });
         log!("[remote] listening on port {port}; links use http://{}:{port}", inner.address);
-        log!("[remote] Assist files: {} ; session log: {}", inner.assist_dir.display(), inner.log_path.display());
+        let others: Vec<&str> =
+            ["windows", "macos", "linux"].into_iter().filter(|os| *os != std::env::consts::OS && inner.builds.find(os).is_ok()).map(os_label).collect();
+        log!(
+            "[remote] downloads: this 1share for {}; other systems from {} ({}) ; session log: {}",
+            os_label(std::env::consts::OS),
+            inner.builds.dir.display(),
+            if others.is_empty() { "none there".to_string() } else { others.join(", ") },
+            inner.log_path.display()
+        );
         let i2 = inner.clone();
         thread::Builder::new()
             .name("remote-accept".into())
@@ -440,9 +501,30 @@ fn handle(inner: &Inner, mut stream: TcpStream) {
     match parts.as_slice() {
         ["j", token] => join_page(inner, &mut stream, peer, token, &head.user_agent),
         ["d", token, os] => download(inner, &mut stream, peer, token, os),
+        ["c", token] => check(inner, &mut stream, peer, token),
         ["ws", "agent"] => agent(inner, stream, peer, head),
         _ => html(&mut stream, 404, "<h1>Not found</h1>"),
     }
+}
+
+/// "Is this link still good?" from a downloaded 1share before it asks Allow, so a
+/// copy run again asks for a new link at once. Doesn't use the link up.
+fn check(inner: &Inner, stream: &mut TcpStream, peer: IpAddr, token: &str) {
+    let (status, body) = match inner.gate().check(peer, token, Instant::now()) {
+        Ok(()) => (200, "ok"),
+        Err(r) => (r.status(), if r == Refused::TooMany { "too many wrong links" } else { "link expired or already used" }),
+    };
+    respond(stream, status, "text/plain", &[], body.as_bytes());
+}
+
+/// Text for an HTML page (paths can hold `&`).
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// "about 6" (MB, rounded, at least 1).
+fn megabytes(bytes: u64) -> u64 {
+    ((bytes + 500_000) / 1_000_000).max(1)
 }
 
 fn join_page(inner: &Inner, stream: &mut TcpStream, peer: IpAddr, token: &str, ua: &str) {
@@ -451,26 +533,20 @@ fn join_page(inner: &Inner, stream: &mut TcpStream, peer: IpAddr, token: &str, u
     }
     // The token is a known, valid one here, so it is safe to put into the page.
     let os = os_from_agent(ua);
-    let page = include_str!("web/join.html")
+    let found = inner.builds.find(os);
+    let size = found.as_ref().ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
+    if let Err(missing) = &found {
+        log!("[remote] link page for {}: no 1share build for {} ({missing})", peer, os_label(os));
+    }
+    let page = section(include_str!("web/join.html").to_string(), "ready", found.is_ok());
+    let page = section(page, "missing", found.is_err())
         .replace("{{TOKEN}}", token)
         .replace("{{OS}}", os)
-        .replace("{{FILE}}", &assist_file_name(&inner.address, inner.port, token, os));
+        .replace("{{OSNAME}}", os_label(os))
+        .replace("{{SIZE}}", &megabytes(size).to_string())
+        .replace("{{MISSING}}", &escape(found.as_ref().err().map(String::as_str).unwrap_or("")))
+        .replace("{{FILE}}", &session_file_name(&inner.address, inner.port, token, os));
     html(stream, 200, &page);
-}
-
-/// The Assist build for an OS: `assist/<name>` next to 1share, else (for this
-/// computer's own OS) the 1share-assist that a `cargo build` puts beside 1share.
-fn assist_build(inner: &Inner, os: &str) -> Option<(PathBuf, Vec<u8>)> {
-    let name = match os {
-        "windows" => "1share-assist.exe",
-        "macos" => "1share-assist-macos",
-        _ => "1share-assist-linux",
-    };
-    let mut candidates = vec![inner.assist_dir.join(name)];
-    if os == std::env::consts::OS {
-        candidates.push(inner.exe_dir.join(if cfg!(windows) { "1share-assist.exe" } else { "1share-assist" }));
-    }
-    candidates.into_iter().find_map(|p| std::fs::read(&p).ok().map(|b| (p, b)))
 }
 
 fn download(inner: &Inner, stream: &mut TcpStream, peer: IpAddr, token: &str, os: &str) {
@@ -481,12 +557,23 @@ fn download(inner: &Inner, stream: &mut TcpStream, peer: IpAddr, token: &str, os
         "windows" | "macos" => os,
         _ => "linux",
     };
-    let Some((_, bytes)) = assist_build(inner, os) else {
-        let msg = format!("<h1>1share Assist for {os} is not available.</h1><p>Ask IT to put it in the assist folder next to 1share.</p>");
-        log!("[remote] no Assist build for {os} in {}", inner.assist_dir.display());
-        return html(stream, 404, &msg);
+    let bytes = match inner.builds.find(os) {
+        Ok(p) => std::fs::read(&p).map_err(|e| format!("{} ({e})", p.display())),
+        Err(missing) => Err(missing),
     };
-    let name = assist_file_name(&inner.address, inner.port, token, os);
+    let bytes = match bytes {
+        Ok(b) => b,
+        Err(missing) => {
+            log!("[remote] no 1share build for {}: {missing}", os_label(os));
+            let msg = format!(
+                "<h1>1share for {} is not on IT's computer.</h1><p>Ask IT to put it at <code>{missing}</code> next to their 1share.</p>",
+                os_label(os),
+                missing = escape(&missing)
+            );
+            return html(stream, 404, &msg);
+        }
+    };
+    let name = session_file_name(&inner.address, inner.port, token, os);
     respond(
         stream,
         200,
@@ -614,12 +701,34 @@ mod tests {
 
     // ------------------------------------------------ over the network
 
+    /// The two OSes other than this one: test servers have a build for the first only.
+    fn other_oses() -> (&'static str, &'static str) {
+        let o: Vec<&str> = ["windows", "macos", "linux"].into_iter().filter(|os| *os != std::env::consts::OS).collect();
+        (o[0], o[1])
+    }
+
+    fn agent_for(os: &str) -> &'static str {
+        match os {
+            "windows" => "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            "macos" => "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)",
+            _ => "Mozilla/5.0 (X11; Linux x86_64)",
+        }
+    }
+
+    /// A folder with a fake "own" 1share and `builds/` holding the first other OS's build.
+    fn test_builds() -> (Builds, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("1share-remote-test-{}", new_token()));
+        std::fs::create_dir_all(dir.join("builds")).unwrap();
+        std::fs::write(dir.join("1share.exe"), b"MZ own 1share").unwrap();
+        let (with_build, _) = other_oses();
+        std::fs::write(dir.join("builds").join(Builds::file_name(with_build)), b"other 1share").unwrap();
+        (Builds { own: dir.join("1share.exe"), dir: dir.join("builds") }, dir)
+    }
+
     fn test_server() -> (Server, String, PathBuf) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let dir = std::env::temp_dir().join(format!("1share-remote-test-{}", new_token()));
-        std::fs::create_dir_all(dir.join("assist")).unwrap();
-        std::fs::write(dir.join("assist").join("1share-assist.exe"), b"MZ fake assist").unwrap();
-        let s = Server::serve(l, "127.0.0.1".into(), dir.clone(), dir.join("sessions.log"));
+        let (builds, dir) = test_builds();
+        let s = Server::serve(l, "127.0.0.1".into(), builds, dir.join("sessions.log"));
         let base = format!("127.0.0.1:{}", s.port());
         (s, base, dir)
     }
@@ -634,77 +743,161 @@ mod tests {
         (status, out)
     }
 
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while !done() {
+            assert!(t.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn same_os_gets_this_program_others_get_builds() {
+        let (b, dir) = test_builds();
+        let (with_build, missing) = other_oses();
+        assert_eq!(b.find(std::env::consts::OS), Ok(dir.join("1share.exe")));
+        assert_eq!(b.find(with_build), Ok(dir.join("builds").join(Builds::file_name(with_build))));
+        assert_eq!(b.find(missing), Err(format!("builds/{}", Builds::file_name(missing))));
+        // The program itself gone (moved while running): the message names it.
+        let gone = Builds { own: dir.join("moved.exe"), ..b };
+        assert!(gone.find(std::env::consts::OS).unwrap_err().contains("moved.exe"));
+        assert_eq!(megabytes(5_400_000), 5);
+        assert_eq!(megabytes(5_600_000), 6);
+        assert_eq!(megabytes(13), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn page_sections_are_kept_or_dropped() {
+        let p = "a<!--x-->b<!--/x-->c<!--y-->d<!--/y-->e".to_string();
+        assert_eq!(section(section(p.clone(), "x", true), "y", false), "abce");
+        assert_eq!(section(section(p, "x", false), "y", true), "acde");
+        assert_eq!(escape("C:\\Tom & <Jerry>"), "C:\\Tom &amp; &lt;Jerry&gt;");
+    }
+
     #[test]
     fn link_page_download_and_one_assist() {
         let (srv, base, dir) = test_server();
         let link = srv.create_link();
         assert!(link.url.ends_with(&format!("/j/{}", link.token)));
         let path = format!("/j/{}", link.token);
+        let os = std::env::consts::OS;
+        let own_name = session_file_name("127.0.0.1", srv.port(), &link.token, os);
+        assert!(own_name.starts_with(&format!("1share_127.0.0.1-{}_{}", srv.port(), link.token)));
 
-        let (code, page) = get(&base, &path, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+        let (code, page) = get(&base, &path, agent_for(os));
         assert_eq!(code, 200);
-        assert!(page.contains(&format!("1share-assist_127.0.0.1-{}_{}.exe", srv.port(), link.token)));
-        let (_, mac) = get(&base, &path, "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)");
-        assert!(mac.contains("const os='macos'"));
+        assert!(page.contains(&format!("href=\"/d/{}/{os}\"", link.token)), "{page}");
+        assert!(page.contains("Download 1share</a>") && page.contains("(about 1 MB) · nothing is installed"), "{page}");
+        assert!(page.contains(&own_name) && !page.contains("<!--") && !page.contains("{{"), "{page}");
+        let (_, mac) = get(&base, &path, agent_for("macos"));
+        assert!(mac.contains("const os='macos'") || mac.contains("builds/1share-macos"), "{mac}");
 
-        let (code, file) = get(&base, &format!("/d/{}/windows", link.token), "x");
+        // Same OS: this program, renamed for the session.
+        let (code, file) = get(&base, &format!("/d/{}/{os}", link.token), "x");
         assert_eq!(code, 200);
-        assert!(file.contains(&format!("filename=\"1share-assist_127.0.0.1-{}_{}.exe\"", srv.port(), link.token)));
-        assert!(file.ends_with("MZ fake assist"));
+        assert!(file.contains(&format!("filename=\"{own_name}\"")), "{file}");
+        assert!(file.ends_with("\r\n\r\nMZ own 1share"));
+        // Another OS: its file from builds/, renamed the same way.
+        let (with_build, _) = other_oses();
+        let (code, file) = get(&base, &format!("/d/{}/{with_build}", link.token), "x");
+        assert_eq!(code, 200);
+        let other_name = session_file_name("127.0.0.1", srv.port(), &link.token, with_build);
+        assert!(file.contains(&format!("filename=\"{other_name}\"")), "{file}");
+        assert!(file.ends_with("\r\n\r\nother 1share"));
 
         // Assist connects: the session appears, with the computer's address.
         let url = format!("ws://{base}/ws/agent?token={}&name=Sam%27s%20PC&os=windows&mode=view", link.token);
         let (mut assist, _) = tungstenite::connect(&url).unwrap();
-        let t = Instant::now();
-        while srv.sessions().is_empty() && t.elapsed() < Duration::from_secs(5) {
-            thread::sleep(Duration::from_millis(5));
-        }
+        wait_for("the session", || !srv.sessions().is_empty());
         let s = srv.sessions().pop().expect("session listed");
         assert_eq!((s.name.as_str(), s.os.as_str(), s.mode, s.peer), ("Sam's PC", "windows", Mode::View, IpAddr::V4(Ipv4Addr::LOCALHOST)));
         assert_eq!(srv.link_state(&link.token), LinkState::Used);
 
         // The link is used up: the page, a second Assist and the download are refused.
         assert_eq!(get(&base, &path, "x").0, 410);
+        assert_eq!(get(&base, &format!("/d/{}/{os}", link.token), "x").0, 410);
         assert!(tungstenite::connect(&url).is_err());
 
         // End closes Assist and is written to the session log.
         s.end();
         assert!(matches!(assist.read().unwrap(), tungstenite::Message::Close(_)));
         let _ = assist.flush();
-        let t = Instant::now();
-        while !srv.sessions().is_empty() && t.elapsed() < Duration::from_secs(5) {
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert!(srv.sessions().is_empty());
+        wait_for("the session to end", || srv.sessions().is_empty());
         let log = std::fs::read_to_string(dir.join("sessions.log")).unwrap();
         assert!(log.contains("started: Sam's PC (windows, 127.0.0.1), view"), "{log}");
         assert!(log.contains("(helper clicked End): Sam's PC"), "{log}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The whole flow with the real 1share-assist from `cargo build` and the real screen:
-    /// link -> page -> download (saved under its served name) -> Assist in View only
-    /// -> frames -> End -> Assist exits -> sessions.log. Run it on a desktop with
+    #[test]
+    fn a_missing_build_is_named_instead_of_offered() {
+        let (srv, base, dir) = test_server();
+        let link = srv.create_link();
+        let (with_build, missing) = other_oses();
+        let (code, page) = get(&base, &format!("/j/{}", link.token), agent_for(missing));
+        assert_eq!(code, 200);
+        assert!(page.contains(&format!("<code>builds/{}</code>", Builds::file_name(missing))), "{page}");
+        assert!(!page.contains("/d/") && !page.contains("Download 1share"), "offers a broken download: {page}");
+        assert!(!page.contains("<!--") && !page.contains("{{"), "{page}");
+        let (code, resp) = get(&base, &format!("/d/{}/{missing}", link.token), "x");
+        assert_eq!(code, 404);
+        assert!(resp.contains(Builds::file_name(missing)), "{resp}");
+        // The OS that has a build gets the button and no warning.
+        let (_, ok) = get(&base, &format!("/j/{}", link.token), agent_for(with_build));
+        assert!(ok.contains(&format!("/d/{}/{with_build}", link.token)) && !ok.contains("builds/"), "{ok}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_can_check_its_link_without_using_it() {
+        use crate::features::remote::assist::{check_link, LinkCheck};
+        use crate::features::remote::Target;
+        let (srv, base, dir) = test_server();
+        let link = srv.create_link();
+        let t = Target { host: base.clone(), token: link.token.clone() };
+        assert_eq!(get(&base, &format!("/c/{}", link.token), "x").0, 200);
+        assert_eq!(check_link(&t), LinkCheck::Good);
+        assert!(matches!(srv.link_state(&link.token), LinkState::Waiting(_)), "checking used the link up");
+
+        // Used up by a connection: a copy run again is told to ask for a new link.
+        let url = format!("ws://{base}/ws/agent?token={}&name=PC&os=windows&mode=view", link.token);
+        let (_assist, _) = tungstenite::connect(&url).unwrap();
+        wait_for("the link to be used", || srv.link_state(&link.token) == LinkState::Used);
+        assert_eq!(check_link(&t), LinkCheck::Gone);
+        assert_eq!(check_link(&Target { host: base.clone(), token: "NOPE-NOPE".into() }), LinkCheck::Gone);
+        // Nobody listening there.
+        let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        assert!(matches!(check_link(&Target { host: free.to_string(), token: link.token.clone() }), LinkCheck::Unreachable(_)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The whole flow with the real 1share from `cargo build` and the real screen:
+    /// link -> page -> download (saved under its served name, 1share_<ip>-<port>_<TOKEN>)
+    /// -> Assist mode in View only -> frames -> End -> the copy exits -> sessions.log;
+    /// then the same copy run again asks for a new link. Run it on a desktop with
     /// `cargo build && cargo test live_session -- --ignored`.
     #[test]
-    #[ignore = "needs a desktop and a built 1share-assist"]
-    fn live_session_with_real_assist() {
+    #[ignore = "needs a desktop and a built 1share"]
+    fn live_session_with_real_1share() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
         let exe = std::env::current_exe().unwrap();
-        let file = if cfg!(windows) { "1share-assist.exe" } else { "1share-assist" };
-        // The test binary sits somewhere below target/<profile>/, next to which cargo puts Assist.
-        let built = exe.ancestors().map(|d| d.join(file)).find(|p| p.exists());
-        let built = built.unwrap_or_else(|| panic!("build 1share-assist first (searched above {})", exe.display()));
+        let file = if cfg!(windows) { "1share.exe" } else { "1share" };
+        // The test binary sits in target/<profile>/deps/, next to which cargo puts 1share.
+        let built = exe.ancestors().skip(1).map(|d| d.join(file)).find(|p| p.is_file());
+        let built = built.unwrap_or_else(|| panic!("build 1share first (searched above {})", exe.display()));
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let dir = std::env::temp_dir().join(format!("1share-live-{}", new_token()));
         std::fs::create_dir_all(&dir).unwrap();
-        // Serve the built Assist the way the app does: from the folder 1share runs in.
-        std::fs::copy(&built, dir.join(built.file_name().unwrap())).unwrap();
-        let srv = Server::serve(l, "127.0.0.1".into(), dir.clone(), dir.join("sessions.log"));
+        // Served the way the app does: this OS gets the program itself.
+        let builds = Builds { own: built.clone(), dir: dir.join("builds") };
+        let srv = Server::serve(l, "127.0.0.1".into(), builds, dir.join("sessions.log"));
         let base = format!("127.0.0.1:{}", srv.port());
         let link = srv.create_link();
         let os = std::env::consts::OS;
 
-        assert_eq!(get(&base, &format!("/j/{}", link.token), "Mozilla/5.0 (Windows NT 10.0)").0, 200);
+        assert_eq!(get(&base, &format!("/j/{}", link.token), agent_for(os)).0, 200);
         let mut s = TcpStream::connect(&base).unwrap();
         write!(s, "GET /d/{}/{os} HTTP/1.1\r\nHost: {base}\r\n\r\n", link.token).unwrap();
         let mut resp = Vec::new();
@@ -712,6 +905,8 @@ mod tests {
         let split = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let head = String::from_utf8_lossy(&resp[..split]).to_string();
         let name = head.split("filename=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        assert_eq!(name, session_file_name("127.0.0.1", srv.port(), &link.token, os));
+        assert!(resp[split + 4..] == std::fs::read(&built).unwrap()[..], "the download is not 1share itself");
         let saved = dir.join("Downloads");
         std::fs::create_dir_all(&saved).unwrap();
         let saved = saved.join(&name);
@@ -722,7 +917,7 @@ mod tests {
             std::fs::set_permissions(&saved, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
-        let mut child = std::process::Command::new(&saved).env("ONESHARE_ASSIST_TEST_ALLOW", "view").spawn().unwrap();
+        let mut child = Command::new(&saved).env("ONESHARE_ASSIST_TEST_ALLOW", "view").spawn().unwrap();
         let t = Instant::now();
         let sess = loop {
             if let Some(s) = srv.sessions().pop() {
@@ -744,13 +939,37 @@ mod tests {
             if let Some(st) = child.try_wait().unwrap() {
                 break st;
             }
-            assert!(t.elapsed() < Duration::from_secs(10), "Assist did not exit after End");
+            assert!(t.elapsed() < Duration::from_secs(10), "the Assist copy did not exit after End");
             thread::sleep(Duration::from_millis(50));
         };
         assert!(status.success());
         let log = std::fs::read_to_string(dir.join("sessions.log")).unwrap();
         assert!(log.contains(", view") && log.contains("(helper clicked End)"), "{log}");
-        println!("frame {}x{}, Assist exited with {status}\n{log}", f.width, f.height);
+
+        // The same copy again: its link is used up, so it asks for a new one (and stays open).
+        let mut again = Command::new(&saved).stderr(Stdio::piped()).spawn().unwrap();
+        let err = again.stderr.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            for line in io::BufReader::new(err).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let t = Instant::now();
+        let asked = loop {
+            if let Ok(line) = rx.recv_timeout(Duration::from_millis(100)) {
+                if line.contains("asking for a new link") {
+                    break line;
+                }
+            }
+            assert!(again.try_wait().unwrap().is_none(), "the copy exited instead of asking for a new link");
+            assert!(t.elapsed() < Duration::from_secs(20), "the copy did not ask for a new link");
+        };
+        thread::sleep(Duration::from_millis(500));
+        assert!(again.try_wait().unwrap().is_none(), "the copy closed while asking for a link");
+        let _ = again.kill();
+        let _ = again.wait();
+        println!("frame {}x{}, first run exited with {status}; second run: {asked}\n{log}", f.width, f.height);
         let _ = std::fs::remove_dir_all(dir);
     }
 

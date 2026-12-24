@@ -2,14 +2,14 @@
 // Copyright (C) 2026 Rakibul Hasan
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 1share as a library: the programs in `main.rs` (1share) and `bin/` use it.
+//! 1share as a library: `main.rs` (the one program, 1share) uses it.
 //!
 //!   app/        the one UI: window, tabs, tray, theme
 //!   core/       shared by all features: settings, Noise protocol, discovery, key tables, log
 //!   platform/   per-OS input capture, input injection and screen info
 //!   features/   share (keyboard and mouse), remote (screen share and control)
 //!
-//! Cargo features: `share`, `remote`, `gui` (default), and `assist` alone for 1share Assist.
+//! Cargo features: `share`, `gui`, `remote` (all default; `remote` needs `gui`).
 
 #![cfg_attr(feature = "xcheck", allow(dead_code, unused_imports))]
 

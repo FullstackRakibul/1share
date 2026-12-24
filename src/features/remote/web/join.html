@@ -8,18 +8,17 @@ button,.btn{display:inline-flex;align-items:center;gap:8px;background:var(--acc)
 .ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
 code{font:14px ui-monospace,Consolas,monospace;background:#0a0a0d;border:1px solid var(--line);border-radius:6px;padding:2px 6px;word-break:break-all}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.muted{color:var(--mute);font-size:14px}
-
+.warn{color:var(--ink)}
 ol{padding-left:20px}li{margin:6px 0}pre{font:13px ui-monospace,Consolas,monospace;background:#0a0a0d;border:1px solid var(--line);border-radius:8px;padding:10px 12px;white-space:pre-wrap;word-break:break-all;user-select:all}</style></head><body><div class="wrap">
 <h1>IT wants to help with your computer</h1>
 <p>Nothing is installed. You'll be asked to Allow before anyone can see your screen, and you can stop at any time.</p>
+<!--ready-->
 <div class="card">
-<ol><li>Click the button to download <b>1share Assist</b> (a small file).</li><li>Open the downloaded file.</li><li>Click <b>Allow control</b> or <b>View only</b>.</li></ol>
-<div class="row"><a class="btn" id="dl" href="/d/{{TOKEN}}/{{OS}}">Download 1share Assist</a><span class="muted" id="osn"></span></div>
+<ol><li>Click the button to download <b>1share</b> for {{OSNAME}}.</li><li>Open the downloaded file.</li><li>Click <b>Allow control</b> or <b>View only</b>. A small window shows that your screen is shared; click <b>Stop</b> there to end.</li></ol>
+<div class="row"><a class="btn" id="dl" href="/d/{{TOKEN}}/{{OS}}">Download 1share</a><span class="muted">(about {{SIZE}} MB) · nothing is installed</span></div>
 <p class="muted" id="hint"></p><pre id="cmd" hidden></pre></div>
-<p class="muted">Only continue if you asked IT for help. Link code: <code>{{TOKEN}}</code></p></div>
 <script>
-const os='{{OS}}',file='{{FILE}}',n={windows:'for Windows',macos:'for macOS',linux:'for Linux'};
-document.getElementById('osn').textContent=n[os]||'';
+const os='{{OS}}',file='{{FILE}}';
 const hint=document.getElementById('hint'),cmd=document.getElementById('cmd');
 if(os==='windows'){hint.textContent='If Windows says "Windows protected your PC", click More info, then Run anyway.'}
 else{
@@ -28,4 +27,12 @@ else{
   ?'On a Mac, open Terminal and paste this. The first time, macOS asks you to allow Screen Recording and Accessibility for it in System Settings; allow both, then run the last line again.'
   :'On Linux, open a terminal and paste this:';
  cmd.textContent=`cd ~/Downloads\nchmod +x '${file}'\n`+(os==='macos'?`xattr -c '${file}'\n`:'')+`'./${file}'`;cmd.hidden=false}
-</script></body></html>
+</script>
+<!--/ready-->
+<!--missing-->
+<div class="card">
+<p class="warn"><b>IT's computer doesn't have 1share for {{OSNAME}} yet.</b></p>
+<p>Tell IT: put the {{OSNAME}} build of 1share at <code>{{MISSING}}</code> next to their 1share, then open this link again.</p></div>
+<!--/missing-->
+<p class="muted">Only continue if you asked IT for help. Link code: <code>{{TOKEN}}</code></p></div>
+</body></html>

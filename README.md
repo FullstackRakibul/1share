@@ -21,8 +21,8 @@ there are no cables, no KVM switch and no account.
 - Copy on one computer, paste on the other: text and pictures.
 - Everything sent over the network is encrypted with your shared password.
 - Ctrl and Cmd are swapped automatically between PC and Mac, so **Ctrl+C on the PC = Cmd+C on the Mac**.
-- **Remote (preview):** help someone on the office network by sending a link: they run a
-  small file, click Allow, and you see and control their screen in a 1share window.
+- **Remote (preview):** help someone on the office network by sending a link: they run the
+  1share it downloads (nothing is installed), click Allow, and you see and control their screen in a 1share window.
 
 **Host** = the computer whose keyboard and mouse you use.
 **Guest** = a computer you control from the host.
@@ -154,18 +154,27 @@ computer in the next room. The person being helped installs nothing.
    which also copies it). The link looks like `http://192.168.1.20:24810/j/K7Q2-9PXM`.
 2. Send it (chat, email). It works for one computer, for 10 minutes; the countdown shows
    under the link.
-3. The other person opens it, downloads **1share Assist** and runs it. The file is named
-   like `1share-assist_192.168.1.20-24810_K7Q2-9PXM.exe`: the name carries your address and
-   the one-time code, so they type nothing. (Don't rename it; a browser's " (1)" is fine.)
-4. Assist asks **Allow control**, **View only** or **Deny**. Their computer then appears under
-   **Sessions** with its name, network address, mode and time.
+3. The other person opens it and clicks **Download 1share** (a few MB; nothing is
+   installed). What they get is 1share itself, named like
+   `1share_192.168.1.20-24810_K7Q2-9PXM.exe` (no `.exe` on a Mac or Linux): the name carries
+   your address and the one-time code, so they type nothing. A browser's " (1)" is fine.
+4. Started under that name, 1share skips the normal app and only asks **Allow control**,
+   **View only** or **Deny**. Their computer then appears under **Sessions** with its name,
+   network address, mode and time. On their screen a small always-on-top window says
+   **Your screen is shared** with a **Stop** button.
 5. **Open** shows their screen in a 1share window, scaled to fit. With control allowed, your
    mouse and keyboard work there (Ctrl and Cmd swap between PC and Mac). **End** stops the
-   session and closes Assist on their computer; so does closing Assist there.
+   session and closes 1share on their computer; so do **Stop** and closing the small window
+   there.
 
-Before Assist connects, the link page and download can be opened again; the first Assist
-to connect uses the link up. Five wrong or expired links from one address block that
-address for a minute (computers behind the same router share one address).
+On their computer this copy of 1share shows no tray icon and no tabs, reads and writes no
+settings, and leaves nothing behind; it exits when the session ends. Run again later, its
+link is used up, so it asks for a new one: create another link and they paste it into the
+box. `1share assist` (optionally followed by a link) starts the same mode by hand.
+
+Before 1share connects from their side, the link page and download can be opened again;
+the first connection uses the link up. Five wrong or expired links from one address block
+that address for a minute (computers behind the same router share one address).
 
 Every session is written to `~/.1share-sessions.log` (`C:\Users\<you>\.1share-sessions.log`):
 who, from which address, view or control, when, how long, and who ended it. It also shows
@@ -175,42 +184,49 @@ in the Log on the Settings tab.
 network card, start the app with `1share --address 100.64.0.7` (an IPv4 address or a host
 name).
 
-**The Assist files 1share hands out:** a folder called `assist` next to the 1share program:
+**What gets downloaded:** someone on the same OS as you gets your own 1share program. For
+the other systems, put their 1share builds in a folder called `builds` next to your app
+(next to `1share.exe` on Windows, next to `1share.app` on a Mac, next to the AppImage or
+`1share` on Linux):
 
 ```
 1share(.exe)
-assist/
-  1share-assist.exe        <- Windows build of 1share-assist
-  1share-assist-macos      <- macOS build
-  1share-assist-linux      <- Linux build
+builds/
+  1share-windows.exe   <- 1share built for Windows
+  1share-macos         <- 1share built for macOS (the program, not the .app)
+  1share-linux         <- 1share built for Linux
 ```
 
-Only the ones you need (most offices: the Windows one). If `assist/` has no build for the
-helper's own OS, 1share uses the `1share-assist` next to it, which `cargo build` puts there.
-Mac and Linux users get the exact Terminal commands on the link page, because a downloaded
-program can't be started by double-clicking there.
+Only the ones you need (most offices: none, if everyone uses the same OS as you). If a
+build is missing, the link page says which file to put where instead of offering a
+download. Mac and Linux users get the exact Terminal commands on the link page, because a
+downloaded program can't be started by double-clicking there.
 
 **On the computer being helped:**
 
 - Windows: nothing to set up. Unsigned builds trigger a SmartScreen warning (More info → Run
-  anyway). Assist can't click into windows that run as administrator unless it runs as
+  anyway). 1share can't click into windows that run as administrator unless it runs as
   administrator too.
-- macOS: the first time, allow **Screen Recording** and **Accessibility** for Assist in
+- macOS: the first time, allow **Screen Recording** and **Accessibility** for it in
   System Settings.
 - Linux: works on X11. On Wayland the desktop asks to approve screen sharing.
 
-**What was tested.** Windows 11, one PC, View only: link → link page → download → Assist reads
-its own file name, connects and streams the real screen (1920×1080 at 125 % scaling, sent as
-1600×900) → End closes Assist → `sessions.log` (`cargo test live_session -- --ignored`).
-Automated tests cover tokens, expiry, single use, the per-address limit, the link page and
-download name, file-name parsing, the input messages and ending a session. Earlier rounds of
-the prototype also tested, on Linux with a virtual screen, clicks landing within 1 px and
-typing with capitals. **Not tested yet:** control between two real computers (including
-clicks at 125 % and 150 % display scaling), the in-app viewer by hand, macOS and Linux.
+**What was tested.** Windows 11, one PC, View only, with the real program: link → link
+page → download (served as `1share_<ip>-<port>_<TOKEN>.exe`, byte for byte the helper's own
+1share) → the copy starts in Assist mode, checks its link and streams the real screen
+(1920×1080, sent as 1600×900) → End closes it → `sessions.log`; then the same copy run again
+asks for a new link (`cargo build && cargo test live_session -- --ignored`; the Allow step
+is skipped there by a debug-only switch). Automated tests cover tokens, expiry, single use,
+the per-address limit, the link check, the link page, which file is served for which OS and
+the missing-build page, file-name detection (" (1)", renamed copies, plain `1share.exe`,
+broken names), pasted links, the input messages and ending a session. Earlier rounds of the
+prototype also tested, on Linux with a virtual screen, clicks landing within 1 px and typing
+with capitals. **Not tested yet:** clicking through the Allow window and the sharing bar by
+hand, control between two real computers (including clicks at 125 % and 150 % display
+scaling), the in-app viewer by hand, macOS and Linux.
 
-**Not in the preview yet:** encryption, an always-on-top sharing bar and a stop key in
-Assist (its console window is the indicator for now), smoother video (H.264), choosing a
-monitor, and an Assist file that can be reused for the next session.
+**Not in the preview yet:** encryption, a stop key, smoother video (H.264) and choosing a
+monitor.
 
 ## Network and firewall
 
@@ -288,16 +304,12 @@ Ctrl↔Cmd swap on or off.
 ## Build it yourself
 
 Install Rust (https://rustup.rs), then run `cargo build --release` in this folder. You get
-`target/release/1share` and `target/release/1share-assist` (`.exe` on Windows). Build on
-each OS for that OS. `cargo build --release --no-default-features --features share` builds
+`target/release/1share` (`1share.exe` on Windows), the only program: the copy that Remote
+links hand out is the same file. Build on each OS for that OS. `cargo build --release --no-default-features --features share` builds
 the command-line-only version, without the window, tray and Remote.
 
 Cargo features: `gui` (window and tray), `share` (keyboard and mouse sharing), `remote`
-(Remote's helper side; includes `assist`), all on by default. 1share Assist alone, smallest:
-
-```
-cargo build --release --no-default-features --features assist --bin 1share-assist
-```
+(Remote, both sides; needs `gui`), all on by default.
 
 **Windows without Visual Studio** (the `stable-x86_64-pc-windows-gnu` toolchain): install
 [MSYS2](https://www.msys2.org) and its UCRT64 toolchain (`pacman -S mingw-w64-ucrt-x86_64-toolchain`),
